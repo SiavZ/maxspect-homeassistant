@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, timedelta
 import logging
 import asyncio
@@ -47,7 +47,7 @@ from .const import (
     DEVICE_TYPE_GYRE,
     DOMAIN,
     GIZWITS_APP_ID,
-    GIZWITS_KNOWN_PRODUCT_KEYS,
+    GYRE_PRODUCT_KEYS,
     MODE_FEED,
     MODE_OFF,
     MODE_ON,
@@ -104,7 +104,11 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         self._memory: dict[str, Any] = {}
         # Pump values that are shown but do not come from the pump: read from disk, or only sent.
         self._unreported: set[str] = set()
+        # When the pump itself reported a value last (monotonic).
+        self._pushed_at: dict[str, float] = {}
+        self._mode_read: asyncio.Task[dict[str, Any]] | None = None
         self._cancel_follow_up: CALLBACK_TYPE | None = None
+        self._shown_info: dict[str, str] = {}
         self._clock_due: datetime | None = None
         self._clock_offset: timedelta | None = None
 
@@ -164,6 +168,9 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         self._remember_settings(self.client.last_report_attrs)
         self._end_holds(self.client.last_report_attrs)
         reported_mode = _mode_from_report(self.client.last_report_attrs)
+        self._pushed_at.update(dict.fromkeys(self.client.last_report_attrs, time.monotonic()))
+        if reported_mode is not None:
+            self._pushed_at["Mode"] = time.monotonic()
         if (
             self._local_pending_mode is not None and reported_mode is not None
             and _mode_matches_request(self._local_pending_mode, reported_mode)
@@ -197,8 +204,9 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             return
         await self.cloud.async_login()
         if not self._cloud_did:
+            product_key = self.config_entry.data.get(CONF_CLOUD_PRODUCT_KEY)
             self._cloud_did = await self.cloud.async_discover_device(
-                known_keys=GIZWITS_KNOWN_PRODUCT_KEYS
+                frozenset({product_key}) if product_key else GYRE_PRODUCT_KEYS
             )
         else:
             # Store the known DID so control works without discovery
@@ -226,7 +234,11 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             _LOGGER.error("Unsupported Gyre mode: %r", mode)
             raise ValueError("Unsupported Gyre mode")
         with self.client.power_off() if mode == MODE_OFF else nullcontext():
-            await self.async_write(lambda attrs: set_mode(attrs, mode))
+            if mode == MODE_OFF and self._mode_read:
+                self._mode_read.cancel()
+            # Without a duration from the pump, also not an old one: the longest it can have.
+            minutes = self.saved_settings.get("Time_Feed", 120)
+            await self.async_write(lambda attrs: set_mode({"Time_Feed": minutes, **attrs}, mode))
 
     @property
     def _pump_mode(self) -> int | None:
@@ -251,7 +263,23 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
     @callback
     def async_update_listeners(self) -> None:
         self._rebuild_attrs()
+        self._update_device_info()
         super().async_update_listeners()
+
+    def _update_device_info(self) -> None:
+        """The first answer of the cloud can lack the model, the serial number or the firmware."""
+        info = self.product.info(self.attrs)
+        if info != self._shown_info and self._update_device(**info):
+            self._shown_info = info
+
+    def _update_device(self, **info: str) -> bool:
+        registry = dr.async_get(self.hass)
+        own = (DOMAIN, self.config_entry.unique_id or self.client.host)
+        for device in dr.async_entries_for_config_entry(registry, self.config_entry.entry_id):
+            if own in device.identifiers:
+                registry.async_update_device(device.id, **info)
+                return True
+        return False
 
     def _rebuild_attrs(self) -> None:
         self._end_holds({})
@@ -297,6 +325,8 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             wires = [encode(self.product, call) for call in calls]
             try:
                 for call, wire in zip(calls, wires):
+                    if self._shutdown_requested:
+                        raise HomeAssistantError("The integration was reloaded before everything was sent.")
                     if wire:
                         with self._reauth_on_wrong_login():
                             confirmed = await self._async_send(wire)
@@ -332,6 +362,8 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         changes = decode(self.product, wire)
         mode = changes.get("Mode")
         only_mode = len(changes) == 1 and mode is not None
+        started = time.monotonic()
+        lan_failed = False
         if self.config_entry.options.get("local_control", DEFAULT_LOCAL_CONTROL):
             self._local_pending_mode = mode
             try:
@@ -343,6 +375,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                 raise HomeAssistantError(str(err)) from err
             except (MaxspectConnectionError, OSError) as err:
                 _LOGGER.warning("LAN control failed; trying cloud: %s", err)
+                lan_failed = True
             else:
                 if mode is not None:
                     self._pending_mode = self.client.state.mode
@@ -356,13 +389,18 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         if self.cloud is None:
             _LOGGER.error("Cloud control unavailable: credentials not configured")
             raise GizwitsCloudError("Cloud credentials not configured")
-        await self._ensure_cloud_ready()
         if changes != {"Mode": MODE_OFF}:
-            now = await self._async_mode_before_cloud_write()
+            try:
+                now = await self._async_mode_before_cloud_write(started, lan_failed)
+            except GizwitsCloudError:
+                if protection(None, changes):
+                    raise
+                now = None  # power on does not need to know
             if self.client.turning_off:
                 raise HomeAssistantError("The pump is being turned off.")
             if text := protection(now, changes):
                 raise HomeAssistantError(text)
+        await self._ensure_cloud_ready()
         try:
             if only_mode:
                 await self.cloud.async_set_mode(mode, did=self._cloud_did)
@@ -385,13 +423,28 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         self.async_set_updated_data(state)
         return False
 
-    async def _async_mode_before_cloud_write(self) -> int | None:
+    async def _async_mode_before_cloud_write(self, started: float, lan_failed: bool) -> int | None:
         """A mode remembered from an earlier connection could start a pump that is off by now."""
         if time.monotonic() < self._write_lock_until:
             return self._pump_mode  # just sent from here, nobody else shows it yet
-        if (mode := self.client.live_mode) is not None:
+
+        def just_reported() -> int | None:
+            return self.client.reported_mode if self._pushed_at.get("Mode", -1) >= started else None
+
+        # After a failed LAN write the connection may be dead without a sign of it.
+        if (mode := just_reported() if lan_failed else self.client.live_mode) is not None:
             return mode
-        return _mode_from_report(await self._async_cloud_attrs())
+        # A task of its own, because a power off must not wait for the answer.
+        self._mode_read = read = self.hass.async_create_task(self._async_cloud_attrs())
+        try:
+            await asyncio.wait({read})
+        finally:
+            self._mode_read = None
+            read.cancel()
+        if read.cancelled():
+            raise HomeAssistantError("The pump is being turned off.")
+        reported = read.result()
+        return _mode_from_report(reported) if (mode := just_reported()) is None else mode
 
     async def _async_restore_run_mode(self, before: int | None, sent: Mapping[str, Any], stopped: bool) -> str:
         """A later step of a pump write failed: go back to the run mode from before. What to tell the user.
@@ -406,7 +459,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         ):
             return ""
         try:
-            if stopped:
+            if stopped or self._shutdown_requested:
                 raise HomeAssistantError
             await self._async_send({"Mode": before})
         except (GizwitsCloudError, HomeAssistantError):
@@ -431,7 +484,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         if self.device_type != DEVICE_TYPE_GYRE:
             self.client.state.generic_attrs.update(wire)
 
-    def _plan_follow_up(self, sent: dict[str, Any]) -> None:
+    def _plan_follow_up(self, sent: dict[str, Any], at_least: float = 0) -> None:
         if self._shutdown_requested or (later := self.product.follow_up(self.attrs, sent)) is None:
             return
         seconds, build = later
@@ -441,6 +494,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                 await self.async_write(build)
             except (GizwitsCloudError, HomeAssistantError) as err:
                 _LOGGER.warning("The later write that ends an earlier one failed: %s", err)
+                self._plan_follow_up({}, 60)
 
         @callback
         def _start(_now: datetime) -> None:
@@ -450,7 +504,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
 
         if self._cancel_follow_up:
             self._cancel_follow_up()
-        self._cancel_follow_up = async_call_later(self.hass, seconds, _start)
+        self._cancel_follow_up = async_call_later(self.hass, max(seconds, at_least), _start)
 
     @contextmanager
     def _reauth_on_wrong_login(self) -> Iterator[None]:
@@ -495,7 +549,9 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         try:
             await self._async_sync_clock()
             # After a write that ended since the read, also one whose answer got lost, the next poll decides.
-            await self._async_request(lambda attrs: self.product.poll(attrs) if self._writes == writes else None)
+            await self._async_request(
+                lambda attrs: self.product.poll({**attrs, "_reported": reported}) if self._writes == writes else None
+            )
         except (GizwitsCloudError, HomeAssistantError) as err:
             _LOGGER.warning("Request to the device failed: %s", err)
 
@@ -536,6 +592,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             if fallback:
                 raise GizwitsCloudError("Cloud fallback is not configured")
             return
+        started = time.monotonic()
         try:
             with self._reauth_on_wrong_login():
                 attrs = await self._async_cloud_attrs()
@@ -555,14 +612,18 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             return
 
         state = self.client.state
+        # What the pump itself said during the request is newer.
+        newer = {name for name, when in self._pushed_at.items() if when >= started}
+        if "Mode" in newer:
+            newer.add("Bak24")
         attrs = self.client.apply_attributes({
             key: value for key, value in attrs.items()
-            if fallback or key not in self.client.received_attribute_names
+            if key not in newer and (fallback or key not in self.client.received_attribute_names)
         })
         self._unreported -= attrs.keys()
         self._remember_settings(attrs, fresh=False)
         self._end_holds(attrs)
-        if fallback and _mode_from_report(attrs) is None:
+        if fallback and "Mode" not in newer and _mode_from_report(attrs) is None:
             raise GizwitsCloudError("Cloud fallback did not return a valid operating mode")
         _LOGGER.debug("Seeded Gyre state from cloud: mode=%d is_on=%s", state.mode, state.is_on)
         self.async_set_updated_data(state)
@@ -630,12 +691,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                 serial = decode_serial_number(value)
                 if serial is None:
                     continue
-                registry = dr.async_get(self.hass)
-                device = registry.async_get_device(identifiers={
-                    (DOMAIN, self.config_entry.unique_id or self.client.host),
-                })
-                if device is not None and device.serial_number != serial:
-                    registry.async_update_device(device.id, serial_number=serial)
+                self._update_device(serial_number=serial)
             self.saved_settings[key] = value
             if fresh:
                 self.settings_received[key] = dt_util.utcnow().isoformat()
@@ -713,6 +769,10 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         if self._cancel_follow_up:
             self._cancel_follow_up()
             self._cancel_follow_up = None
+        # A write that runs ends after its current step. What it remembers belongs in the file.
+        with suppress(TimeoutError):
+            async with asyncio.timeout(30), self._control_lock:
+                pass
         try:
             await self._program_store.async_save(self._stored())
         finally:

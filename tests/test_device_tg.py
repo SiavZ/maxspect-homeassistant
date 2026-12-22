@@ -45,6 +45,11 @@ def find(key: str, kind: str | None = None) -> Described:
     return found[0]
 
 
+def poll(attrs: dict) -> dict | None:
+    """As after a poll in which the tank reported everything."""
+    return PRODUCT.poll({"_reported": list(attrs), "_held": []} | attrs)
+
+
 def lamp(head: str) -> dict:
     return {"bak11": bytes.fromhex(head + LAMP_TAIL)}
 
@@ -292,48 +297,55 @@ def test_feeding_ends(at) -> None:
     end, start = find("run_mode").write(NORMAL | {"Countdown_Feed": before}, "Feeding")  # NG:475-478
     assert start == {"Mode_Run": 3}
     assert end == {
-        "_feeding_until": datetime(2026, 12, 22, 12, 15, tzinfo=UTC).timestamp(), "_countdown_before": "00000500",
+        "_feeding_until": datetime(2026, 12, 22, 12, 15, tzinfo=UTC).timestamp(), "_feeding_seen": False,
+        "_countdown_before": "00000500",
     }
     assert json.loads(json.dumps(end)) == end
     feeding = NORMAL | end | start
     ask = {"Countdown_Feed": ASK}
     # 45 seconds later than the tank: a longer feeding just started on the phone has then been reported.
     at(15 * 60 + 44)
-    assert PRODUCT.poll(feeding) == PRODUCT.poll(feeding | {"Countdown_Feed": bytes(4)}) == ask
+    assert poll(feeding) == poll(feeding | {"Countdown_Feed": bytes(4)}) == ask | {"_feeding_seen": True}
+    assert poll(feeding | {"_feeding_seen": True}) == ask
     at(15 * 60 + 45)
+    # An answer without the mode says nothing: somebody can have ended the feeding or turned the tank off.
+    assert poll(feeding | {"_reported": ["Countdown_Feed"]}) == ask
     # At every poll, until the tank reports another mode
     for left in (None, ASK, bytes(4), bytes([0, 0, 1, 30]), before):
-        assert PRODUCT.poll(feeding | {"Countdown_Feed": left}) == {"Mode_Run": 0}
+        assert poll(feeding | {"Countdown_Feed": left}) == {"Mode_Run": 0}
     # Somebody started a longer one on the phone in between
     for left in (bytes([0, 0, 1, 31]), bytes([0, 5, 59, 0])):
         phone = feeding | {"Countdown_Feed": left}
-        asked = PRODUCT.poll(phone)
+        asked = poll(phone)
         assert asked == ask | {"_countdown_before": left.hex()}
         # The same time left at the next poll: the tank answered only once, so it was no new one
-        assert PRODUCT.poll(phone | {"_countdown_before": left.hex()}) == {"Mode_Run": 0}
+        assert poll(phone | {"_countdown_before": left.hex()}) == {"Mode_Run": 0}
     # Somebody ended it and started a water change, or turned the tank off
     for mode in (None, 0, 1, 2):
-        assert "Mode_Run" not in (PRODUCT.poll(feeding | {"Mode_Run": mode}) or {})
+        assert "Mode_Run" not in (poll(feeding | {"Mode_Run": mode}) or {})
 
 
 def test_feeding_started_on_the_phone_is_left_alone(at) -> None:
     at(7 * 86400)
     for more in ({}, {"_feeding_until": 0}):
-        assert PRODUCT.poll(NORMAL | {"Mode_Run": 3} | more) == {"Countdown_Feed": ASK}
+        assert poll(NORMAL | {"Mode_Run": 3} | more) == {"Countdown_Feed": ASK}
 
 
 def test_end_of_feeding_is_forgotten_after_it_passed(at) -> None:
     end, start = find("run_mode").write(NORMAL, "Feeding")
     feeding = NORMAL | end | start
     # Not before: the cloud can still report the mode from before our own write
-    assert all("_feeding_until" not in (PRODUCT.poll(feeding | {"Mode_Run": mode}) or {}) for mode in (None, 0, 1, 2))
-    at(15 * 60 + 45)
-    assert PRODUCT.poll(feeding | {"Mode_Run": None}) is None
+    assert all("_feeding_until" not in (poll(feeding | {"Mode_Run": mode}) or {}) for mode in (None, 0, 1, 2))
+    # Ended early at the tank: a feeding that is started there next has its own length.
     for mode in (0, 1, 2):
-        assert PRODUCT.poll(feeding | {"Mode_Run": mode}) == {"_feeding_until": 0}
+        assert poll(feeding | {"Mode_Run": mode, "_feeding_seen": True}) == {"_feeding_until": 0}
+    at(15 * 60 + 45)
+    assert poll(feeding | {"Mode_Run": None}) is None
+    for mode in (0, 1, 2):
+        assert poll(feeding | {"Mode_Run": mode}) == {"_feeding_until": 0}
         # Sent from here, but not reported yet
-        assert "_feeding_until" not in (PRODUCT.poll(feeding | {"Mode_Run": mode, "_held": ["Mode_Run"]}) or {})
-    assert PRODUCT.poll(NORMAL) is None
+        assert "_feeding_until" not in (poll(feeding | {"Mode_Run": mode, "_held": ["Mode_Run"]}) or {})
+    assert poll(NORMAL) is None
 
 
 @pytest.mark.parametrize("early", [True, False])
@@ -375,9 +387,9 @@ async def test_feeding_ends_also_when_a_change_by_hand_does_not_arrive(
 
 def test_countdown() -> None:
     ask = bytes([1, 0, 0, 0])
-    assert PRODUCT.poll({"Mode_Run": 3}) == {"Countdown_Feed": ask}  # NG:1240
-    assert PRODUCT.poll({"Mode_Run": 2}) == {"Countdown_Water_Exchange": ask}  # NG:1244
-    assert [PRODUCT.poll({"Mode_Run": mode}) for mode in (None, 0, 1, 4)] == [None] * 4
+    assert poll({"Mode_Run": 3}) == {"Countdown_Feed": ask}  # NG:1240
+    assert poll({"Mode_Run": 2}) == {"Countdown_Water_Exchange": ask}  # NG:1244
+    assert [poll({"Mode_Run": mode}) for mode in (None, 0, 1, 4)] == [None] * 4
 
     for key, name, mode in (
         ("feeding_time_left", "Countdown_Feed", 3), ("water_change_time", "Countdown_Water_Exchange", 2),
@@ -515,7 +527,7 @@ def test_reads_survive_anything() -> None:
             item.read(attrs), item.exists(attrs), item.usable(attrs)
             if item.extra:
                 item.extra(attrs)
-        PRODUCT.info(attrs), PRODUCT.poll(attrs | {"_feeding_until": 1})
+        PRODUCT.info(attrs), poll(attrs | {"_feeding_until": 1})
 
 
 @pytest.mark.parametrize(

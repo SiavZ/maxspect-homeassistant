@@ -28,7 +28,7 @@ MODELS = ("E8-230 Marine", "E8-230 Freshwater", "E8-150 Marine", "E8-150 Freshwa
 
 BLOBS = {
     "auto": 266, "energy_saving": 10, "moon": 7, "RGB": 37, "BK9": 100, "quick_display": 3,
-    "photo_lighting": 8, "time": 7, "serial_number": 10, "FW_Version": 8,
+    "photo_lighting": 8, "display": 8, "time": 7, "serial_number": 10, "FW_Version": 8,
 }
 
 NO_PROGRAMME, CLOUD, SAVING, ACCLIMATION = range(4)
@@ -237,6 +237,14 @@ def _days_left(attrs: Attrs) -> int | None:
     return _byte("energy_saving", 9, 0, 30)(attrs)
 
 
+def _acclimation_now(attrs: Attrs) -> int | None:
+    """The brightness of today, as in the ring of the app (SetE8AdaptModeDialog.java:122)."""
+    if (left := _days_left(attrs)) is None:
+        return None
+    days, start = _raw(attrs, "energy_saving")[7:9]
+    return min(max(int(100.5 - (100 - start) / days * left), 0), 100) if days else start
+
+
 def _lunar_day(attrs: Attrs) -> int | None:
     raw = _raw(attrs, "moon")
     return min(max(raw[6], 1), 30) if raw else None
@@ -365,6 +373,10 @@ def _stretch(points: Points, change: int) -> Points:
             elif (minute - neighbour) * way >= 0:
                 minute = neighbour - way * 10
             times[index] = neighbour = minute
+    # With points close together the 10 minutes between them can need more room than there is.
+    longer = change < 0 and times[-1] - times[0] > points[-1][0] - points[0][0]
+    if longer or times != sorted(times) or times[0] < 0 or times[-1] > DAY:
+        refuse("The time points do not fit in the new length. Choose another change.")
     return sorted((minute % DAY, levels) for minute, (_, levels) in zip(times, points))
 
 
@@ -397,11 +409,12 @@ def _adjust_schedule(attrs: Attrs, data: dict[str, Any]) -> Changes:
 
 def _easy_setup(attrs: Attrs, data: dict[str, Any]) -> Changes:
     _ready(attrs, MANUAL, AUTO)
+    if data["mode"] == "auto" or attrs["MODE"] == AUTO:
+        _no_cloud(attrs)
     top = SPECIES[data["species"]]
     tc = _tc(attrs, data)
     if data["mode"] == "manual":
         return {"MODE": MANUAL, "Tc": tc, **dict.fromkeys(CHANNELS, top)}
-    _no_cloud(attrs)
     schedule = _day(data["sunrise"], data["sunset"], top * 4 // 5, top, 4)
     return {"MODE": AUTO, "Tc": tc, "auto": schedule}
 
@@ -599,6 +612,13 @@ def _start_demo(attrs: Attrs, data: dict[str, Any]) -> Changes:
     return [start, wanted]
 
 
+def _preview_light(attrs: Attrs, data: dict[str, Any]) -> Changes:
+    _ready(attrs, AUTO)
+    _no_cloud(attrs)
+    # The chart of the app sends the channels the other way round, its two editors like this.
+    return {"Tc": _tc(attrs, data), "display": bytes(data["values"])}
+
+
 def _set_photo_light(attrs: Attrs, levels: list[int] | bytes) -> Changes:
     _ready(attrs, PHOTO)
     return {"photo_lighting": bytes(levels)}
@@ -757,6 +777,10 @@ ENTITIES = (
         key="acclimation_days_left", name="Acclimation days left", entity_category=_DIAGNOSTIC,
         native_unit_of_measurement=UnitOfTime.DAYS, read=_days_left,
     ),
+    Sensor(
+        key="acclimation_level", name="Acclimation brightness", entity_category=_DIAGNOSTIC,
+        native_unit_of_measurement=PERCENTAGE, read=_acclimation_now,
+    ),
     Select(
         key="demo", name="Schedule demo", options=list(DEMO),
         read=_option(DEMO, "quick_display", 0), write=_set_demo,
@@ -780,6 +804,7 @@ _LEVEL = vol.All(vol.Coerce(int), vol.Range(min=0, max=100))
 _CHANGE = vol.All(vol.Coerce(int), vol.Range(min=-100, max=100))
 _SHIFT = vol.All(vol.Coerce(int), vol.Range(min=1 - DAY, max=DAY - 1))
 _TC = vol.All(vol.Coerce(int), vol.Range(min=0, max=9))
+_VALUES = vol.Schema({vol.Required("values"): vol.All(cv.ensure_list, [_LEVEL], vol.Length(min=8, max=8))})
 
 ACTIONS = {
     "set_schedule": Action(
@@ -820,11 +845,9 @@ ACTIONS = {
         build=_set_cloud_pattern,
     ),
     "set_photo_light": Action(
-        schema=vol.Schema({
-            vol.Required("values"): vol.All(cv.ensure_list, [_LEVEL], vol.Length(min=8, max=8)),
-        }),
-        build=lambda attrs, data: _set_photo_light(attrs, data["values"]),
+        schema=_VALUES, build=lambda attrs, data: _set_photo_light(attrs, data["values"])
     ),
+    "preview_light": Action(schema=_VALUES, build=_preview_light),
     "start_demo": Action(
         schema=vol.Schema({
             vol.Optional("loop", default=False): cv.boolean,

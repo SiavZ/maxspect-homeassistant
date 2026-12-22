@@ -55,13 +55,15 @@ def _check_ready(attrs: Attrs) -> None:
 def set_mode(attrs: Attrs, mode: int) -> Changes:
     """The power switch and the feeding buttons. When the pump forbids it, the sending code says so."""
     changes: dict[str, Any] = {"Mode": mode}
-    if mode == MODE_FEED and "Time_Feed" in attrs:
+    if mode == MODE_FEED:
         changes["_feeding_until"] = dt_util.utcnow().timestamp() + attrs["Time_Feed"] * 60 + _FEEDING_GRACE
     return changes
 
 
 def _end_feeding(attrs: Attrs) -> Changes | None:
-    if attrs.get("_feeding_until") and attrs.get("Mode") == MODE_FEED:
+    # Not due: this timer belongs to an earlier feeding, and a feeding takes 5 minutes or more.
+    due = 0 < attrs.get("_feeding_until", 0) < dt_util.utcnow().timestamp() + 60
+    if due and attrs.get("Mode") == MODE_FEED:
         return {"Mode": MODE_EXIT_FEED, "_feeding_until": 0}
     return None
 

@@ -237,6 +237,22 @@ async def test_requests_have_a_time_limit(client, server) -> None:
     assert [options["timeout"].total for options in server.options] == [15, 15]
 
 
+async def test_a_redirect_gets_neither_the_password_nor_the_token(client, server) -> None:
+    server.queue["devdata"] = [(307, "")]
+    with pytest.raises(GizwitsCloudError):
+        await client.async_get_device_status()
+    assert [options["allow_redirects"] for options in server.options] == [False, False]
+
+
+@pytest.mark.parametrize("status", [200, 400])
+@pytest.mark.parametrize("code", [{"me@example.com": 1}, ["me@example.com"], "me@example.com", 1.5, True])
+async def test_error_code_that_is_no_number(client, server, status, code) -> None:
+    server.queue["devdata"] = [(status, {"error_code": code})]
+    with pytest.raises(GizwitsCloudError) as err:
+        await client.async_get_device_status()
+    assert "example" not in str(err.value)
+
+
 # -- 4 and 5: kinds of error -----------------------------------------------
 
 
@@ -286,8 +302,8 @@ async def test_list_devices_reads_all_pages_and_keeps_known_keys(client, server)
     server.devices = [device(f"other-{n}", key="foreign") for n in range(24)]
     server.devices += [device("e8", alias="Left"), device("pump", GYRE, alias="")]
     assert await client.async_list_devices() == [
-        {"did": "e8", "product_key": E8, "name": "Left", "is_online": True},
-        {"did": "pump", "product_key": GYRE, "name": "", "is_online": True},
+        {"did": "e8", "product_key": E8, "name": "Left", "mac": "", "is_online": True},
+        {"did": "pump", "product_key": GYRE, "name": "", "mac": "", "is_online": True},
     ]
     assert [dict(url.query) for _, url, _ in server.calls[1:]] == [
         {"limit": "20", "skip": "0"}, {"limit": "20", "skip": "20"}, {"limit": "20", "skip": "26"},
@@ -305,10 +321,10 @@ async def test_list_devices_reads_on_after_a_short_page(client, server) -> None:
 async def test_list_devices_skips_what_is_not_a_device(client, server) -> None:
     server.devices = [
         None, "x", {}, device(""), {"did": 5, "product_key": E8}, device("odd", key=["x"]),
-        {"did": "e8", "product_key": E8, "dev_alias": 7},
+        {"did": "e8", "product_key": E8, "dev_alias": 7, "mac": "a0b1c2d3e4f5"},
     ]
     assert await client.async_list_devices() == [
-        {"did": "e8", "product_key": E8, "name": "7", "is_online": None},
+        {"did": "e8", "product_key": E8, "name": "7", "mac": "a0b1c2d3e4f5", "is_online": None},
     ]
 
 
@@ -319,14 +335,16 @@ async def test_list_devices_stops_when_the_server_repeats_a_page(client, server)
     assert server.paths().count("/app/bindings") == 2
 
 
-async def test_discover_never_takes_a_foreign_device(client, server) -> None:
-    server.devices = [device("foreign", key="foreign")]
-    with pytest.raises(GizwitsCloudDeviceNotFoundError):
-        await client.async_discover_device()
-    server.devices += [device("pump", GYRE), device("e8")]
-    assert await client.async_discover_device(known_keys=frozenset({E8})) == "e8"
-    assert client.did == "e8"
-    assert await client.async_discover_device() == "pump"
+async def test_discover_takes_only_the_one_that_fits(client, server) -> None:
+    server.devices = [device("foreign", key="foreign"), device("e8")]
+    with pytest.raises(GizwitsCloudDeviceNotFoundError, match="not on this account"):
+        await client.async_discover_device(frozenset({GYRE}))
+    server.devices.append(device("pump", GYRE))
+    assert await client.async_discover_device(frozenset({GYRE})) == client.did == "pump"
+    server.devices.append(device("other pump", GYRE))
+    with pytest.raises(GizwitsCloudDeviceNotFoundError, match="several"):
+        await client.async_discover_device(frozenset({GYRE}))
+    assert client.did == "pump"
 
 
 # -- 8: online -------------------------------------------------------------
@@ -348,7 +366,7 @@ async def test_is_online(client, server, reply, online) -> None:
 async def test_logs_hold_no_private_data(client, server, caplog) -> None:
     caplog.set_level(logging.DEBUG, logger=cloud_module.__name__)
     server.devices = [device("did-1234", alias="Bedroom")]
-    await client.async_discover_device()
+    await client.async_discover_device(frozenset({E8}))
     await client.async_get_device_status()
     await client.async_set_attrs({"channel_1": 77})
     server.queue["login"] = [(400, {"error_code": 9020, "detail": "me@example.com"})]

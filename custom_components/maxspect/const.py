@@ -39,6 +39,7 @@ DEFAULT_CLOUD_REGION = "eu"
 # Config entry keys for the discovered device metadata
 CONF_CLOUD_PRODUCT_KEY = "cloud_product_key"
 CONF_CLOUD_DEVICE_NAME = "cloud_device_name"
+CONF_CLOUD_MAC = "cloud_mac"
 
 # Device type identifiers
 DEVICE_TYPE_GYRE         = "gyre"          # cd01d1f3… XF330CE pump
@@ -57,6 +58,9 @@ PRODUCT_KEY_TO_DEVICE_TYPE: dict[str, str] = {
     "254085a8db274ffaa4add3be7f8f2af6": DEVICE_TYPE_AQUARIUM_20,
     "11c81d63c4194a81aa05e297b94bd493": DEVICE_TYPE_AQUARIUM_SYS,
 }
+
+# An entry from before the product was stored is a pump.
+GYRE_PRODUCT_KEYS = frozenset(key for key, kind in PRODUCT_KEY_TO_DEVICE_TYPE.items() if kind == DEVICE_TYPE_GYRE)
 
 PRODUCT_KEY_TO_MODEL_NAME: dict[str, str] = {
     "cd01d1f3ab2647ea9da51e045cf53d61": "Gyre XF330CE / XF350CE",

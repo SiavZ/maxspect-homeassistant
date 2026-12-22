@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
+import time
 from unittest.mock import AsyncMock, Mock, call, patch
 
 import pytest
@@ -209,6 +210,79 @@ async def test_cloud_write_looks_at_the_mode_of_now(coordinator, lan, in_cloud, 
     assert coordinator.cloud.async_set_mode.await_count == sent
 
 
+async def test_mode_of_a_dead_connection_allows_no_cloud_write(coordinator, lan):
+    """The LAN write got no answer, so the mode reported before it can be old."""
+    coordinator.client._last_traffic = time.monotonic()
+    assert coordinator.client.live_mode == 1
+    coordinator.cloud.async_get_device_status.return_value = {"attr": {"Mode": 3}}
+    lan.errors = [DOWN]
+    with pytest.raises(HomeAssistantError, match="The pump is off"):
+        await press(coordinator, "run_mode", "Water movement")
+    coordinator.cloud.async_set_mode.assert_not_awaited()
+
+
+async def test_mode_the_pump_reports_during_the_cloud_read_counts(coordinator, lan):
+    async def read(did):
+        coordinator.client._process_push(MODE_1[:-1] + b"\3")
+        return {"attr": {"Mode": 1, "Time_Feed": 15}}
+
+    coordinator.cloud.async_get_device_status.side_effect = read
+    lan.errors = [DOWN]
+    with pytest.raises(HomeAssistantError, match="The pump is off"):
+        await press(coordinator, "run_mode", "Water movement")
+    coordinator.cloud.async_set_mode.assert_not_awaited()
+    # The same when the cloud stands in for the LAN
+    coordinator.client._process_push(MODE_1)
+    await coordinator.async_seed_from_cloud(fallback=True)
+    assert (coordinator.attrs["Mode"], coordinator.attrs["Time_Feed"]) == (3, 15)
+    assert not coordinator.client.state.is_on
+
+
+async def test_power_on_needs_no_answer_to_what_the_mode_is(coordinator, lan):
+    coordinator.cloud.async_get_device_status.side_effect = GizwitsCloudError("no answer")
+    lan.errors = [DOWN, DOWN]
+    with pytest.raises(GizwitsCloudError, match="no answer"):
+        await press(coordinator, "run_mode", "Water movement")
+    coordinator.cloud.async_set_mode.assert_not_awaited()
+    await coordinator.async_set_power(True)
+    coordinator.cloud.async_set_mode.assert_awaited_once()
+
+
+async def test_power_off_does_not_wait_for_a_slow_cloud_read(coordinator, lan):
+    reached = asyncio.Event()
+
+    async def read(did):
+        reached.set()
+        await asyncio.Event().wait()
+
+    coordinator.cloud.async_get_device_status.side_effect = read
+    lan.errors = [DOWN, DOWN]
+    running = asyncio.create_task(press(coordinator, "run_mode", "Water movement"))
+    async with asyncio.timeout(1):
+        await reached.wait()
+        await coordinator.async_set_power(False)
+    with pytest.raises(HomeAssistantError, match="being turned off"):
+        await running
+    coordinator.cloud.async_set_mode.assert_awaited_once_with(3, did="test-did-001")
+
+
+async def test_unload_ends_a_list_after_the_step_that_runs(coordinator, lan):
+    unload = None
+
+    async def write(values):
+        nonlocal unload
+        unload = asyncio.create_task(coordinator.async_shutdown())
+        await asyncio.sleep(0.01)
+        assert not unload.done()
+        coordinator.client._process_push(MODE_1[:-1] + bytes([values["Mode"]]))
+
+    lan.side_effect = write
+    with pytest.raises(HomeAssistantError, match="reloaded .* The run mode of the pump is now Water movement"):
+        await act(coordinator, "set_gyre_flow", FLOW)
+    await unload
+    lan.assert_awaited_once_with({"Mode": 0})
+
+
 async def test_cloud_write_after_power_on_does_not_wait_for_the_report(coordinator, lan):
     coordinator.client._process_push(MODE_1[:-1] + b"\3")
     lan.errors = [DOWN, DOWN]
@@ -245,6 +319,19 @@ async def test_failed_second_step_restores_the_run_mode(coordinator, lan):
     with pytest.raises(GizwitsCloudError, match="^no answer$"):
         await act(coordinator, "set_gyre_flow", FLOW)
     assert lan.await_count == 2
+
+
+async def test_run_mode_is_not_restored_while_the_pump_is_being_turned_off(coordinator, lan):
+    async def write(values):
+        if "Mode" not in values:
+            coordinator.client._power_offs = 1
+            raise MaxspectWriteStopped("The pump is being turned off.")
+        coordinator.client._process_push(MODE_1[:-1] + bytes([values["Mode"]]))
+
+    lan.side_effect = write
+    with pytest.raises(HomeAssistantError, match="^The pump is being turned off.$"):
+        await act(coordinator, "set_gyre_flow", FLOW)
+    coordinator.client._power_offs = 0
 
 
 async def test_run_mode_is_not_restored_when_someone_turned_the_pump_off(coordinator, lan):
@@ -323,6 +410,27 @@ async def test_feeding_ends_after_its_time(hass, freezer, coordinator, lan, ende
     assert lan.await_args_list[1:] == ([] if ended_by_pump else [call({"Mode": 4})])
 
 
+@pytest.mark.parametrize(("saved", "minutes"), [(15, 15), (None, 120)])
+async def test_end_of_feeding_without_a_reported_duration(hass, freezer, coordinator, lan, saved, minutes):
+    """And when the end cannot be sent, it is tried again every minute for ten minutes."""
+    if saved is None:
+        del coordinator.saved_settings["Time_Feed"]
+    assert "Time_Feed" not in coordinator.attrs
+    coordinator.cloud.async_get_device_status.side_effect = GizwitsCloudError("no answer")
+    await coordinator.async_set_mode(2)
+    lan.errors = [DOWN] * 100
+    await _pass(hass, freezer, minutes * 60 + 14)
+    assert lan.await_count == 1
+    await _pass(hass, freezer, 2)
+    assert lan.await_args_list[1:] == [call({"Mode": 4})]
+    for tries in range(2, 11):
+        await _pass(hass, freezer, 61)
+        assert lan.await_count == tries + 1
+    for _ in range(5):
+        await _pass(hass, freezer, 61)
+    assert lan.await_count <= 12
+
+
 async def test_feeding_ends_after_a_restart(hass, freezer, coordinator, lan):
     coordinator._memory = {"_feeding_until": dt_util.utcnow().timestamp() + 60}
     coordinator.client._process_push(MODE_1[:-1] + b"\2")
@@ -346,6 +454,8 @@ async def test_missed_end_does_not_end_another_feeding(hass, freezer, coordinato
 
 
 def test_only_a_feeding_is_ended():
+    # Its own timer, not that of an earlier one
+    assert _end_feeding({"_feeding_until": dt_util.utcnow().timestamp() + 300, "Mode": 2}) is None
     later = {"_feeding_until": 1}
     assert _end_feeding({**later, "Mode": 2}) == {"Mode": 4, "_feeding_until": 0}
     assert _end_feeding({**later, "Mode": 3}) is _end_feeding(later) is _end_feeding({"Mode": 2}) is None

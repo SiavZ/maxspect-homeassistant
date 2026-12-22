@@ -44,6 +44,7 @@ CASES = {
         "set_schedule": {**DAY, "color_temperature": "9"}, "easy_setup": EASY, "adjust_schedule": {"stretch": 30},
         "adjust_brightness": {"brightness": 5}, "set_photo_light": {"values": [1, 2, 3, 4, 5, 6, 7, 8]},
         "set_cloud_pattern": {"season": "Summer", "region": "Bali"}, "start_demo": {"loop": True},
+        "preview_light": {"values": [1, 2, 3, 4, 5, 6, 7, 8]},
     }),
     DEVICE_TYPE_AQUARIUM_20: (test_device_c20.RUNNING, {}),
     DEVICE_TYPE_AQUARIUM_SYS: (test_device_tg.NORMAL, {

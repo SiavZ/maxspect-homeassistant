@@ -125,6 +125,7 @@ class GizwitsCloudClient:
             async with self._get_session().request(
                 method, f"{self._base_url}{path}",
                 json=payload, params=params, headers=headers, timeout=_TIMEOUT,
+                allow_redirects=False,  # the password and the token go to this server only
             ) as resp:
                 status = resp.status
                 body = await resp.read()
@@ -144,6 +145,8 @@ class GizwitsCloudClient:
         # Gizwits sometimes returns HTTP 200 with an error_code in the body
         # instead of a proper 4xx (e.g. error_code=9004 for bad credentials).
         code = data.get("error_code") if isinstance(data, dict) else None
+        if type(code) not in (int, type(None)):
+            data = code = None
         if status == 200 and not code:
             if not isinstance(data, dict):
                 raise GizwitsCloudError("The cloud gave an answer that cannot be read.")
@@ -245,6 +248,7 @@ class GizwitsCloudClient:
                 "did": did,
                 "product_key": str(dev.get("product_key")),
                 "name": str(dev.get("dev_alias") or ""),
+                "mac": str(dev.get("mac") or ""),
                 "is_online": dev.get("is_online"),
             }
             for did, dev in found.items()
@@ -257,17 +261,23 @@ class GizwitsCloudClient:
         )
         return devices
 
-    async def async_discover_device(
-        self, known_keys: frozenset[str] = GIZWITS_KNOWN_PRODUCT_KEYS
-    ) -> str:
-        """Select the first known device, for entries without a stored device id."""
-        for dev in await self.async_list_devices():
-            if dev["product_key"] in known_keys:
-                self._did = dev["did"]
-                return self._did
-        raise GizwitsCloudDeviceNotFoundError(
-            "No known Maxspect device on this account. Check the account and the region."
-        )
+    async def async_discover_device(self, product_keys: frozenset[str]) -> str:
+        """Select the only device of these products, for entries without a stored device id."""
+        found = [
+            dev["did"] for dev in await self.async_list_devices(every=True)
+            if dev["product_key"] in product_keys
+        ]
+        if len(found) > 1:
+            raise GizwitsCloudDeviceNotFoundError(
+                "This account has several of these devices, and it is not known which one this is. "
+                "Remove the device from Home Assistant and add it again."
+            )
+        if not found:
+            raise GizwitsCloudDeviceNotFoundError(
+                "The device is not on this account. Check the account and the region."
+            )
+        self._did = found[0]
+        return self._did
 
     async def async_is_online(self, did: str | None = None) -> bool | None:
         """Return whether the cloud sees the device, None when it does not say."""

@@ -381,9 +381,14 @@ class MaxspectClient:
         )
 
     @property
+    def reported_mode(self) -> int | None:
+        """The mode the pump itself reported last, however long ago."""
+        return self._reported.get("Mode")
+
+    @property
     def live_mode(self) -> int | None:
-        """The mode the pump reported on the connection that is open now."""
-        return self._reported.get("Mode") if self.connected else None
+        """The same, but only from a connection that is open and not silent."""
+        return self.reported_mode if self.lan_status_available else None
 
     def set_update_callback(self, callback: Callable[[], None]) -> None:
         self._update_callback = callback
@@ -439,10 +444,7 @@ class MaxspectClient:
         if resp is None or resp["cmd"] != CMD_DEV_INFO_RESP:
             raise MaxspectConnectionError("No device info response")
 
-        binding_key = resp["payload"]
-        _LOGGER.debug("Binding key: %s", binding_key.hex())
-
-        self._writer.write(_build_frame(CMD_BIND_REQ, payload=binding_key))
+        self._writer.write(_build_frame(CMD_BIND_REQ, payload=resp["payload"]))
         await self._writer.drain()
 
         resp = await _read_frame(self._reader, timeout=5)
@@ -769,12 +771,16 @@ class MaxspectClient:
                     self._unconfirmed = {}
 
     async def _async_write_attrs(self, values: dict[str, int | bytes], payload: bytes) -> None:
+        # Also from a connection that was lost: `values` was built from that.
+        before = dict(self._reported)
         if not self.connected:
             await self.async_connect()
         await self._async_check(values)
-        before = dict(self._reported)
         confirmable = {name: value for name, value in values.items() if name not in _NOT_CONFIRMED}
         self._unconfirmed = dict(confirmable)
+        if set(confirmable) != {"Mode"}:
+            self._check_unchanged(before)
+        before.update(self._reported)
         self.expect_models(values)
         try:
             await self._async_send(CMD_DATA_SEND, payload)
@@ -785,7 +791,7 @@ class MaxspectClient:
                 "The connection to the pump was lost while sending. Check the pump before you try again."
             ) from err
         _LOGGER.debug("Sent %s to %s", ", ".join(values), self._host)
-        if await self._async_confirmed():
+        if await self._async_confirmed(before):
             return
 
         await self._async_check(values)
@@ -796,7 +802,7 @@ class MaxspectClient:
             self._write_serial += 1
             serial = struct.pack(">I", self._write_serial)
             await self._async_send(0x0093, serial + _write_payload(confirmable))
-            if await self._async_confirmed():
+            if await self._async_confirmed(before):
                 return
             self._check_unchanged(before)  # the caller may send it again through the cloud
         raise MaxspectConnectionError(
@@ -817,11 +823,11 @@ class MaxspectClient:
         """Directly before a frame: look at the mode the pump reported on this very connection."""
         if values == _POWER_OFF:
             return
-        if "Mode" not in self._reported and not self.turning_off and protection(None, values):
+        if self.live_mode is None and not self.turning_off and protection(None, values):
             await self.async_request_status()
         if self.turning_off:
             raise MaxspectWriteStopped("The pump is being turned off.")
-        if text := protection(self._reported.get("Mode"), values):
+        if text := protection(self.live_mode, values):
             raise MaxspectWriteStopped(text)
 
     async def _async_send(self, command: int, payload: bytes) -> None:
@@ -831,8 +837,9 @@ class MaxspectClient:
         self._writer.write(_build_frame(command, payload=payload))
         await self._writer.drain()
 
-    async def _async_confirmed(self) -> bool:
+    async def _async_confirmed(self, before: Mapping[str, Any]) -> bool:
         """Wait for the reports of a write; ask for a full status if they do not come."""
+        sent_at = time.monotonic()
         for attempt, wait in enumerate(_CONFIRM_WAITS):
             with suppress(TimeoutError):
                 async with asyncio.timeout(wait):
@@ -844,11 +851,13 @@ class MaxspectClient:
             if self.turning_off and self._unconfirmed != _POWER_OFF:
                 raise MaxspectWriteStopped("The pump is being turned off.")
             if not self.connected:
+                if set(self._unconfirmed) != {"Mode"}:
+                    self._check_unchanged(before)
                 raise MaxspectConnectionError(
                     "Connection to the pump was lost before it confirmed the change."
                 )
-            # A pump that already has the value does not report it again.
-            if all(
+            # A pump that already has the value does not report it again. One that says nothing at all may be gone.
+            if self._last_traffic >= sent_at and all(
                 name in self._reported and _report_confirms(name, sent, self._reported[name])
                 for name, sent in self._unconfirmed.items()
             ):

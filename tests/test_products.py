@@ -299,6 +299,38 @@ async def test_usable_missing_and_offline(hass, cloud) -> None:
         assert hass.states.get(POWER).state == state
 
 
+@pytest.mark.parametrize("product", [replace(PRODUCT, entities=(
+    *PRODUCT.entities, Switch(
+        key="extra", name="Extra", read=lambda a: False, write=lambda a, on: {"pump": on},
+        exists=lambda a: a.get("label") != "SN2",
+    ),
+))])
+async def test_what_the_lamp_reports_only_later(hass, cloud, product) -> None:
+    """The first answer of the cloud can lack the model, the serial number and the firmware."""
+    cloud.async_get_device_status.return_value = {"attr": {"MODE": "manual", "pump": 1}}
+    coordinator = await _setup(hass)
+    assert not _device(hass, coordinator).serial_number
+    assert hass.states.get("switch.maxspect_lamp_extra").state == "off"
+    await _poll(hass, coordinator, cloud, label="SN2")
+    assert _device(hass, coordinator).serial_number == "SN2"
+    assert hass.states.get("switch.maxspect_lamp_extra").state == "unavailable"
+    entity = hass.data["entity_components"]["switch"].get_entity("switch.maxspect_lamp_extra")
+    with pytest.raises(HomeAssistantError, match="does not have it"):
+        await entity.async_turn_on()
+    assert _sent(cloud) == []
+
+
+@pytest.mark.parametrize(
+    ("mac", "connections"), [("A0B1C2D3E4F5", {("mac", "a0:b1:c2:d3:e4:f5")}), ("", set()), ("lamp", set())]
+)
+async def test_mac_address_from_the_account(hass, cloud, mac, connections) -> None:
+    entry = _entry()
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(entry, data={**entry.data, "cloud_mac": mac})
+    await hass.config_entries.async_setup(entry.entry_id)
+    assert _device(hass, entry.runtime_data).connections == connections
+
+
 async def test_password_and_values_stay_out_of_state_and_logs(hass, cloud, caplog) -> None:
     caplog.set_level("DEBUG", logger="custom_components.maxspect")
     coordinator = await _setup(hass)
@@ -488,7 +520,7 @@ async def test_unload_cleans_up_when_the_store_fails(hass, cloud, freezer) -> No
 
 
 async def test_writes_during_unload(hass, cloud) -> None:
-    """One on its way ends and leaves the store alone. One that waits behind it is not sent."""
+    """One on its way ends, and what it remembers is stored. One that waits behind it is not sent."""
     coordinator = await _setup(hass)
     arrived = asyncio.Event()
 
@@ -500,13 +532,17 @@ async def test_writes_during_unload(hass, cloud) -> None:
     second = hass.async_create_task(coordinator.async_write(lambda a: [{"_days": 4}, {"MODE": 1}]))
     for _ in range(20):
         await asyncio.sleep(0)
-    await coordinator.async_shutdown()
-    arrived.set()
-    with patch.object(coordinator._program_store, "async_delay_save") as save:
+    store = coordinator._program_store
+    with patch.object(store, "async_delay_save") as later, patch.object(store, "async_save") as save:
+        unload = hass.async_create_task(coordinator.async_shutdown())
+        await asyncio.sleep(0)
+        arrived.set()
         await first
         with pytest.raises(HomeAssistantError, match="reloaded"):
             await second
-    save.assert_not_called()
+        await unload
+    later.assert_not_called()
+    assert save.await_args.args[0]["memory"]["_days"] == 3
     assert _sent(cloud) == [{"channel_1": 5}]
 
 

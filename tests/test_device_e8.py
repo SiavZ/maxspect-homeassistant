@@ -506,6 +506,8 @@ def test_adjust_schedule_refused() -> None:
     for change in ({"brightness": 5}, {"move": 5}):
         with pytest.raises(ServiceValidationError, match="same time"):
             act("adjust_schedule", lamp(auto=twice), **change)
+    # Four points 5 minutes apart need more room after the change than before.
+    refused(act, "adjust_schedule", lamp(auto=schedule((0, 0, 0), (0, 5, 80), (0, 10, 80), (0, 15, 0))), stretch=-10)
     # Two points would end at the same time.
     tight = schedule((0, 0, 1), (0, 5, 1), (0, 10, 1), (0, 15, 1), (0, 20, 1))
     refused(act, "adjust_schedule", lamp(auto=tight), stretch=60)
@@ -535,8 +537,9 @@ def test_easy_setup() -> None:
     refused(day, "06:00", "06:00")
     refused(day, "06:00", "18:00", energy_saving=ON_CLOUD)
     for programme in (ON_CLOUD, None):
-        attrs = lamp(energy_saving=programme)
-        assert act("easy_setup", attrs, mode="manual", species="lps")["MODE"] == 0
+        assert act("easy_setup", lamp(0, energy_saving=programme), mode="manual", species="lps")["MODE"] == 0
+        # E8AutoFragment.java:897-925: from here the app asks first, and ends the cloud pattern
+        refused(act, "easy_setup", lamp(1, energy_saving=programme), mode="manual", species="lps")
 
 
 @pytest.mark.parametrize(
@@ -621,7 +624,14 @@ ACTIONS = [
     ("set_cloud_pattern", {"region": "Bali", "season": "Spring"}, {1}, False),
     ("adjust_brightness", {"brightness": 5}, {0}, False),
     ("set_photo_light", {"values": [5] * 8}, {3}, False),
+    ("preview_light", {"values": [5] * 8}, {1}, True),
 ]
+
+
+def test_preview_light() -> None:
+    values = list(range(8))
+    assert act("preview_light", lamp(), values=values) == {"Tc": 4, "display": bytes(values)}
+    refused(act, "preview_light", lamp(Tc=None), values=values)
 
 
 @pytest.mark.parametrize(("name", "data", "modes", "blocked_by_cloud"), ACTIONS)
@@ -683,6 +693,10 @@ def test_output(monkeypatch) -> None:
         (Number, "acclimation_days", lamp(), 14), (Number, "acclimation_brightness", lamp(), 60),
         (Sensor, "acclimation_days_left", lamp(), None),
         (Sensor, "acclimation_days_left", lamp(energy_saving=ON_ACCLIMATION), 9),
+        (Sensor, "acclimation_level", lamp(), None),
+        # SetE8AdaptModeDialog.java:122: day 6 of 10 from 60 %
+        (Sensor, "acclimation_level", lamp(energy_saving=saving("03 05 50 16 00 06 00 0A 3C 05")), 80),
+        (Sensor, "acclimation_level", lamp(energy_saving=saving("03 05 50 16 00 06 00 0A 3C 00")), 100),
         (Select, "demo", lamp(quick_display=bytes((2, 0, 0))), "Loop"),
         (Select, "photo_lighting", lamp(photo_lighting=bytes((80, 80, 80, 80, 20, 20, 20, 20))), "SPS"),
         (Select, "photo_lighting", lamp(), "Custom"), (Select, "photo_lighting", {}, None),
@@ -732,7 +746,7 @@ def test_types_of_the_live_schema() -> None:
     """Live schema of product 53a6a71bb6164ee1a0c230b01d20c03e. All other names in use are uint8."""
     assert PRODUCT.blobs == {
         "auto": 266, "energy_saving": 10, "moon": 7, "RGB": 37, "BK9": 100, "quick_display": 3,
-        "photo_lighting": 8, "time": 7, "serial_number": 10, "FW_Version": 8,
+        "photo_lighting": 8, "display": 8, "time": 7, "serial_number": 10, "FW_Version": 8,
     }
     assert PRODUCT.bools == {"jump_btn", "RGB_btn", "angle_sensor", "identification", "BK1", "BK2"}
     assert PRODUCT.enums == {

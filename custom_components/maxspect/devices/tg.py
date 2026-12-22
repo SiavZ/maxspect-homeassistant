@@ -96,7 +96,10 @@ def _set_run_mode(attrs: Attrs, option: str) -> Changes:
             refuse("Set the feeding duration first.")
         until = dt_util.utcnow().timestamp() + duration * 300
         # The end is stored first, so that it is known also when the cloud's answer to the start gets lost.
-        return [{"_feeding_until": until, "_countdown_before": _countdown(attrs)}, {"Mode_Run": mode}]
+        return [
+            {"_feeding_until": until, "_feeding_seen": False, "_countdown_before": _countdown(attrs)},
+            {"Mode_Run": mode},
+        ]
     return {"Mode_Run": mode}
 
 
@@ -111,17 +114,21 @@ def _feeding_is_over(attrs: Attrs) -> bool:
 
 def _poll(attrs: Attrs) -> dict[str, Any] | None:
     mode = attrs.get("Mode_Run")
-    if _feeding_is_over(attrs):
-        if mode == _FEEDING:
+    # Only the tank's own report counts: a mode sent from here may never have arrived.
+    told = mode is not None and "Mode_Run" in attrs["_reported"] and "Mode_Run" not in attrs["_held"]
+    if told and attrs.get("_feeding_until"):
+        over, seen = _feeding_is_over(attrs), attrs.get("_feeding_seen")
+        if mode != _FEEDING and (over or seen):
+            return {"_feeding_until": 0}
+        if mode == _FEEDING and over:
             # The app, not the tank, ends a feeding. Much time left: somebody started a new one on the phone,
             # unless the tank did not answer and this is still the value from before.
             left = _seconds("Countdown_Feed", _FEEDING)(attrs)
             if left is None or left <= 90 or _countdown(attrs) == attrs.get("_countdown_before"):
                 return {"Mode_Run": _NORMAL}
             return {"Countdown_Feed": _ASK_TIME, "_countdown_before": _countdown(attrs)}
-        # Only the tank's own report ends the wait: a mode sent from here may never have arrived.
-        if mode is not None and "Mode_Run" not in attrs.get("_held", ()):
-            return {"_feeding_until": 0}
+        if mode == _FEEDING and not seen:
+            return {"Countdown_Feed": _ASK_TIME, "_feeding_seen": True}
     return {
         _FEEDING: {"Countdown_Feed": _ASK_TIME},
         _WATER_CHANGE: {"Countdown_Water_Exchange": _ASK_TIME},

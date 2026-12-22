@@ -22,6 +22,7 @@ from .cloud import (
 from .const import (
     CONF_CLOUD_DEVICE_NAME,
     CONF_CLOUD_DID,
+    CONF_CLOUD_MAC,
     CONF_CLOUD_PASSWORD,
     CONF_CLOUD_PRODUCT_KEY,
     CONF_CLOUD_REGION,
@@ -36,6 +37,7 @@ from .const import (
     DEVICE_TYPE_LED_6CH,
     DOMAIN,
     GIZWITS_APP_ID,
+    GYRE_PRODUCT_KEYS,
     PRODUCT_KEY_TO_DEVICE_TYPE,
     PRODUCT_KEY_TO_MODEL_NAME,
 )
@@ -208,18 +210,15 @@ class MaxspectConfigFlow(ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             devices = await self._async_list_devices(user_input, errors)
-            if CONF_HOST not in self._lan_data:
-                configured = {
-                    entry.data.get(CONF_CLOUD_DID) for entry in self._async_current_entries()
-                }
-                new = [
-                    dev for dev in devices
-                    if dev["did"] not in configured
-                    and PRODUCT_KEY_TO_DEVICE_TYPE.get(dev["product_key"]) != DEVICE_TYPE_GYRE
-                ]
-                if devices and not new:
-                    errors["base"] = "cloud_no_new_device"
-                devices = new
+            pump = CONF_HOST in self._lan_data
+            configured = {entry.data.get(CONF_CLOUD_DID) for entry in self._async_current_entries()}
+            new = [
+                dev for dev in devices
+                if dev["did"] not in configured and (dev["product_key"] in GYRE_PRODUCT_KEYS) == pump
+            ]
+            if devices and not new:
+                errors["base"] = "cloud_no_new_pump" if pump else "cloud_no_new_device"
+            devices = new
             if not errors and not devices:
                 errors["base"] = "cloud_device_not_found"
             if not errors:
@@ -301,6 +300,7 @@ class MaxspectConfigFlow(ConfigFlow, domain=DOMAIN):
                 CONF_CLOUD_DID: device["did"],
                 CONF_CLOUD_PRODUCT_KEY: device["product_key"],
                 CONF_CLOUD_DEVICE_NAME: device["name"],
+                CONF_CLOUD_MAC: device["mac"],
             },
         )
 
@@ -324,7 +324,11 @@ class MaxspectConfigFlow(ConfigFlow, domain=DOMAIN):
             # Every device: the product of an older entry may be one we do not know.
             devices = await self._async_list_devices(data, errors, every=True)
             did = entry.data.get(CONF_CLOUD_DID)
-            if not errors and not any(did in (None, "", dev["did"]) for dev in devices):
+            product_key = entry.data.get(CONF_CLOUD_PRODUCT_KEY)
+            products = {product_key} if product_key else GYRE_PRODUCT_KEYS
+            if not errors and not any(
+                dev["did"] == did if did else dev["product_key"] in products for dev in devices
+            ):
                 errors["base"] = "wrong_account"
             if not errors:
                 changed = self.hass.config_entries.async_update_entry(entry, data=data)

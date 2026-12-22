@@ -313,12 +313,44 @@ async def test_repeat_looks_at_the_mode_of_a_connection_made_meanwhile(connect):
 
 async def test_value_the_pump_already_has_counts_as_confirmed(connect):
     # README: the tested pump reports changes only
-    pump = FakePump(accept=(), reports=({"Mode": 0}, {"Manual": MANUAL}))
+    alive = _compact_telemetry_push(mode=5)
+    pump = FakePump(
+        accept=(), reports=({"Mode": 0}, {"Manual": MANUAL}), on_write=lambda pump: pump.queue_push(alive)
+    )
     client = await connect(pump)
     client._process_push(_compact_telemetry_push(mode=5)[8:])  # "on" while a program runs
     await client.async_write_attrs({"Mode": 0})
     await client.async_write_attrs({"Manual": MANUAL})
     assert len(pump.writes) == 2
+
+
+async def test_silent_connection_confirms_nothing(connect):
+    """The pump lost its power or its network: the connection looks open for a while."""
+    client = await connect(FakePump(accept=(), reports=({"Mode": 0}, {"Manual": MANUAL})))
+    for values in ({"Mode": 0}, {"Manual": MANUAL}):
+        with pytest.raises(MaxspectConnectionError, match="did not confirm"):
+            await client.async_write_attrs(values)
+    assert client.live_mode == 0
+    client._last_traffic -= 3600
+    assert (client.live_mode, client.reported_mode) == (None, 0)
+    await client.async_disconnect()
+    client._last_traffic = api.time.monotonic()
+    assert client.live_mode is None
+
+
+async def test_program_changed_while_disconnected_is_not_overwritten(connect):
+    pump = FakePump(reports=({"Mode": 1}, {"Manual": MANUAL}))
+    client = await connect(pump)
+    pump.reports = ({"Manual": MANUAL[:3] + b"\5" + MANUAL[4:]}, {"Mode": 1})
+    await client.async_disconnect()
+    with pytest.raises(MaxspectWriteStopped, match="Manual was changed somewhere else"):
+        await client.async_write_attrs({"Manual": MANUAL[:3] + b"\6" + MANUAL[4:]})
+    assert pump.writes == []
+    # The mode is no program to build on: Off and the feeding buttons always say what they want.
+    pump.reports = ({"Mode": 0},)
+    await client.async_disconnect()
+    await client.async_write_attrs({"Mode": 1})
+    assert len(pump.writes) == 1
 
 
 async def test_write_does_not_undo_a_newer_change(connect):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from homeassistant.core import callback
@@ -11,12 +12,13 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
     CONF_CLOUD_DEVICE_NAME,
+    CONF_CLOUD_MAC,
     CONF_CLOUD_PRODUCT_KEY,
     DOMAIN,
     PRODUCT_KEY_TO_MODEL_NAME,
 )
 from .coordinator import MaxspectCoordinator
-from .devices.base import Described
+from .devices.base import Attrs, Changes, Described, refuse
 from .gyre_program import decode_serial_number
 
 
@@ -46,8 +48,8 @@ class MaxspectEntity(CoordinatorEntity[MaxspectCoordinator]):
         serial = decode_serial_number(coordinator.client.state.generic_attrs.get("Serial_Number"))
         if serial:
             self._attr_device_info["serial_number"] = serial
-        mac = options.get("device_mac")
-        if mac:
+        mac = options.get("device_mac") or coordinator.config_entry.data.get(CONF_CLOUD_MAC, "")
+        if re.fullmatch(r"[0-9a-fA-F]{12}", mac.replace(":", "")):
             self._attr_device_info["connections"] = {(CONNECTION_NETWORK_MAC, format_mac(mac))}
         if version := options.get("firmware_version"):
             self._attr_device_info["sw_version"] = version
@@ -70,7 +72,8 @@ class DescribedEntity(MaxspectEntity):
 
     @property
     def available(self) -> bool:
-        return super().available and self.entity_description.usable(self.coordinator.attrs)
+        description, attrs = self.entity_description, self.coordinator.attrs
+        return super().available and description.exists(attrs) and description.usable(attrs)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
@@ -81,7 +84,12 @@ class DescribedEntity(MaxspectEntity):
         return self.entity_description.read(self.coordinator.attrs)
 
     async def _async_write(self, value: Any) -> None:
-        await self.coordinator.async_write(lambda attrs: self.entity_description.write(attrs, value))
+        def build(attrs: Attrs) -> Changes:
+            if not self.entity_description.exists(attrs):
+                refuse("This model or firmware does not have it.")
+            return self.entity_description.write(attrs, value)
+
+        await self.coordinator.async_write(build)
 
 
 def described_entities(

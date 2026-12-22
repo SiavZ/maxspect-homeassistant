@@ -33,6 +33,7 @@ from custom_components.maxspect.cloud import (
 )
 from custom_components.maxspect.const import (
     CONF_CLOUD_DID,
+    CONF_CLOUD_MAC,
     CONF_CLOUD_DEVICE_NAME,
     CONF_CLOUD_PASSWORD,
     CONF_CLOUD_PRODUCT_KEY,
@@ -56,10 +57,11 @@ from .test_cloud import Server, device
 L165_KEY = "401dff8180744f02b071f476edf6363b"
 E8_KEY = "53a6a71bb6164ee1a0c230b01d20c03e"
 GYRE_DEVICE = {
-    "did": "test-did-001", "product_key": GIZWITS_PRODUCT_KEY, "name": "My Gyre", "is_online": True,
+    "did": "test-did-001", "product_key": GIZWITS_PRODUCT_KEY, "name": "My Gyre", "mac": "a0b1c2d3e4f5",
+    "is_online": True,
 }
-LAMP = {"did": "did-lamp-0001", "product_key": L165_KEY, "name": "Left", "is_online": True}
-E8_LAMP = {"did": "did-lamp-0002", "product_key": E8_KEY, "name": "", "is_online": False}
+LAMP = {"did": "did-lamp-0001", "product_key": L165_KEY, "name": "Left", "mac": "", "is_online": True}
+E8_LAMP = {"did": "did-lamp-0002", "product_key": E8_KEY, "name": "", "mac": "", "is_online": False}
 ACCOUNT = {
     CONF_CLOUD_USERNAME: "test@example.com",
     CONF_CLOUD_PASSWORD: "testpass123",
@@ -305,15 +307,20 @@ class TestGizwitsFlow:
         assert result["type"] is FlowResultType.FORM
         assert result["errors"] == {"base": "cloud_cannot_connect"}
 
+    @pytest.mark.parametrize("did", ["", GYRE_DEVICE["did"]])
     async def test_duplicate_entry_aborted(
         self,
         hass: HomeAssistant,
         mock_maxspect_client: MagicMock,
         mock_gizwits_cloud: AsyncMock,
         gyre_config_entry: MockConfigEntry,
+        did: str,
     ) -> None:
-        """Adding the same host:port again aborts with already_configured."""
+        """The same pump is not offered again; an older entry without a device id is known by host:port."""
         gyre_config_entry.add_to_hass(hass)
+        hass.config_entries.async_update_entry(
+            gyre_config_entry, data={**gyre_config_entry.data, CONF_CLOUD_DID: did}
+        )
 
         result = await hass.config_entries.flow.async_init(
             DOMAIN, context={"source": config_entries.SOURCE_USER}
@@ -334,8 +341,11 @@ class TestGizwitsFlow:
                 CONF_CLOUD_REGION: "eu",
             },
         )
-        assert result["type"] is FlowResultType.ABORT
-        assert result["reason"] == "already_configured"
+        if did:
+            assert result["errors"] == {"base": "cloud_no_new_pump"}
+        else:
+            assert result["type"] is FlowResultType.ABORT
+            assert result["reason"] == "already_configured"
 
 
 # ---------------------------------------------------------------------------
@@ -456,6 +466,7 @@ class TestCloudFlow:
             CONF_CLOUD_DID: LAMP["did"],
             CONF_CLOUD_PRODUCT_KEY: L165_KEY,
             CONF_CLOUD_DEVICE_NAME: "Left",
+            CONF_CLOUD_MAC: "",
         }
 
     async def test_pick_one_of_several(self, hass: HomeAssistant, mock_gizwits_cloud) -> None:
@@ -486,17 +497,24 @@ class TestCloudFlow:
         result = await hass.config_entries.flow.async_configure(result["flow_id"], ACCOUNT)
         assert result["data"][CONF_CLOUD_DID] == E8_LAMP["did"]
 
-    async def test_lan_path_offers_all_devices(
+    async def test_lan_path_offers_only_pumps(
         self, hass: HomeAssistant, mock_maxspect_client, mock_gizwits_cloud
     ) -> None:
-        mock_gizwits_cloud.async_list_devices.return_value = [LAMP, GYRE_DEVICE]
+        mock_gizwits_cloud.async_list_devices.return_value = [LAMP]
         result = await _submit_account(hass, DEVICE_PROTOCOL_GIZWITS)
+        assert result["errors"] == {"base": "cloud_no_new_pump"}
+        second = GYRE_DEVICE | {"did": "test-did-002"}
+        mock_gizwits_cloud.async_list_devices.return_value = [LAMP, GYRE_DEVICE, second]
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], ACCOUNT)
         assert result["step_id"] == "device"
+        labels = next(iter(result["data_schema"].schema.values())).container
+        assert set(labels) == {GYRE_DEVICE["did"], second["did"]}
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {CONF_CLOUD_DID: GYRE_DEVICE["did"]}
         )
         assert result["result"].unique_id == f"192.168.1.100:{DEFAULT_PORT}"
         assert result["data"][CONF_CLOUD_DID] == GYRE_DEVICE["did"]
+        assert result["data"][CONF_CLOUD_MAC] == GYRE_DEVICE["mac"]
 
 
 # ---------------------------------------------------------------------------
@@ -533,14 +551,18 @@ class TestRealClient:
         assert result["errors"] == {"base": "cloud_device_not_found"}
 
     @pytest.mark.parametrize(
-        ("stored", "error"),
-        [("did-old", None), ("", None), ("elsewhere", {"base": "wrong_account"})],
+        ("stored", "product", "error"),
+        [
+            ("did-old", "foreign", None),  # the stored device counts even when its product is not known to us
+            ("elsewhere", "foreign", {"base": "wrong_account"}),
+            ("", GIZWITS_PRODUCT_KEY, None),
+            ("", E8_KEY, {"base": "wrong_account"}),
+        ],
     )
-    async def test_reauth(self, hass: HomeAssistant, server: Server, stored, error) -> None:
-        """The stored device counts even when its product is not known to us."""
+    async def test_reauth(self, hass: HomeAssistant, server: Server, stored, product, error) -> None:
         entry = MockConfigEntry(domain=DOMAIN, data={**ACCOUNT, CONF_CLOUD_DID: stored})
         entry.add_to_hass(hass)
-        server.devices = [device("did-old", "foreign")]
+        server.devices = [device("did-old", product)]
         result = await entry.start_reauth_flow(hass)
         assert result["data_schema"]({CONF_CLOUD_PASSWORD: "new"})[CONF_CLOUD_REGION] == "us"
         result = await hass.config_entries.flow.async_configure(

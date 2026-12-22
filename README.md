@@ -101,8 +101,10 @@ re-enabling it**, so the old Python client is no longer loaded.
 Both Gyre models share the same product key and implementation. A mixed
 XF330CE/XF350CE pair has the same capabilities: on/off, feeding and resume are
 **controller-wide actions affecting both connected pumps**, while telemetry
-and scheduled settings are exposed separately for A and B. Model selection
-does not enable or disable features and never rewrites controller profiles.
+and scheduled settings are exposed separately for A and B. The models chosen
+under **Configure** do not enable or disable features and are never sent. The
+selects *Pump A model* and *Pump B model* of the device are something else: as
+in the app, they write the model to the controller.
 
 The shared behavior is covered by tests for both model codes and mixed pairs.
 Corrected LAN feeding/resume hardware validation on XF350CE is reported in
@@ -134,6 +136,8 @@ made-up data, so please read [First test on a real device](#first-test-on-a-real
 - Groups, rooms, names, themes, account pages and Wi-Fi setup.
 - Firmware updates, restarting a device and its password lock.
 - LAN control of anything but the Gyre pump and the ICV6 devices.
+- Trying a fan speed on the E8 or custom colors on the Aquarium 20 before saving:
+  Home Assistant stores the value at once.
 
 ## Installation
 
@@ -176,7 +180,7 @@ ignored by the display; this does not repair already altered settings.
 
 If the controller reports missing or incorrect pump models, open the
 integration's **Configure** options and select **XF330CE** or **XF350CE**
-for each pump. **Automatic** uses device metadata. These settings only
+for each pump. **Automatic** uses device metadata. These options only
 identify the hardware in Home Assistant; they do not reprogram the pumps.
 
 Choose the region where your app account is hosted, which may differ from
@@ -193,8 +197,8 @@ United States unless you chose another region there; the form starts with Europe
 5. If the account has several lights or aquariums, choose the one to add.
    Repeat these steps for the next one
 
-If the password changes, Home Assistant asks for the new one. It does not send a
-refused password again for 15 minutes.
+If the password changes, Home Assistant asks for the new one. Until then a device
+does not send the refused password again for 15 minutes, or until it is reloaded.
 
 **Options of lights and aquariums** (Configure): *Set the device clock
 automatically* writes the time once a day and after a time change, because
@@ -243,7 +247,7 @@ in **Developer tools → Actions**.
 |---|---|
 | `maxspect.set_schedule`, `maxspect.easy_setup`, `maxspect.start_demo` | All three lights |
 | `maxspect.adjust_schedule`, `maxspect.adjust_brightness`, `maxspect.set_photo_light` | L260/L265/L290, E8 |
-| `maxspect.preview_light` | L165, L260/L265/L290 |
+| `maxspect.preview_light` | All three lights |
 | `maxspect.set_cloud_pattern` | E8 |
 | `maxspect.set_gyre_flow`, `maxspect.set_gyre_schedule` | Gyre pump |
 | `maxspect.set_wave_pumps` | Aquarium system |
@@ -336,14 +340,19 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
   pause* on a pump that is off, are refused.
 - **The pump has to say its mode first.** Right after a connection Home Assistant
   waits up to 10 seconds for it before it sends anything but power on or off.
+- **Changed the pump in the app while Home Assistant was not connected to it?**
+  Press *Refresh schedule and settings* before you change its flow here.
 - **Feeding.** Home Assistant ends a feeding that it started: on the Gyre 15
   seconds after its duration, on the Aquarium system with the next poll. The
-  Aquarium system therefore needs "Enable polling for updates" switched on.
+  Aquarium system therefore needs "Enable polling for updates" switched on. If
+  the Gyre cannot be reached at that moment, Home Assistant tries again every
+  minute for 10 minutes. After that, press *Resume pumps*.
 - **Aquarium 20.** After turning the circulation pump on again, check that the
   water moves. The direction of its power switch comes from the app and has not
   been checked on a real tank. The light must stay on for at least 4 hours, also
   between two changes: to move the period later, set the off time first. If that
-  is refused too, go through a time in between.
+  is refused too, go through a time in between. Between two presses of *Toggle
+  light*, wait until *Light on* has changed.
 - **E8.** After a schedule change, set power saving again if you use it.
 
 ### First test on a real device
@@ -409,12 +418,13 @@ See [Maxspect's specifications](https://www.maxspect.com/en/innovate-series/617-
 2. Restart HA and add the integration. Look for your device's product key in the logs:
 
    ```
-   Discovered device did=XXXX product_key=<KEY> (online=True)
+   Cloud account has 1 devices. Unknown product keys: ['<KEY>']
    ```
 
 3. **[Open a New Device Support issue](../../issues/new?template=new_device_support.md)** with:
    - Your device model and product key
-   - The debug log from startup through a control action
+   - The debug log from startup through a control action, without your email
+     address, IP addresses and device ids
    - Which entities appeared and whether they responded correctly
 
 ### Submit a PR

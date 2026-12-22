@@ -48,7 +48,8 @@ class Described:
     write: Callable[[Attrs, Any], Changes] | None = None
     # False: the entity is unavailable, because the app hides it now.
     usable: Callable[[Attrs], bool] = _always
-    # False: the entity is not created (model or firmware without this part). Asked once at setup.
+    # False: the model or firmware does not have this part, so the entity is not created. If that is reported
+    # only later, the entity becomes unavailable.
     exists: Callable[[Attrs], bool] = _always
     # Extra state attributes.
     extra: Callable[[Attrs], dict[str, Any]] | None = None
@@ -135,7 +136,7 @@ class Product:
     momentary: frozenset[str] = frozenset()
     # Asked after each poll: a request the device needs before it reports something. attrs["_held"] names the
     # values that were sent a moment ago and not reported yet. attrs has "_polling_off" when it is never asked,
-    # because the user turned polling off.
+    # because the user turned polling off, and "_reported": the names in this very answer of the cloud.
     poll: Callable[[Attrs], dict[str, Any] | None] = lambda attrs: None
     # Asked after each accepted write: (seconds, function that builds the later write, or None to skip).
     follow_up: Callable[
