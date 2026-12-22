@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import logging
 from typing import Any
 
@@ -16,7 +17,6 @@ from .api import MaxspectClient, MaxspectConnectionError
 from .cloud import (
     GizwitsCloudAuthError,
     GizwitsCloudClient,
-    GizwitsCloudDeviceNotFoundError,
     GizwitsCloudError,
 )
 from .const import (
@@ -33,22 +33,29 @@ from .const import (
     DEVICE_PROTOCOL_GIZWITS,
     DEVICE_PROTOCOL_ICV6,
     DEVICE_TYPE_GYRE,
+    DEVICE_TYPE_LED_6CH,
     DOMAIN,
     GIZWITS_APP_ID,
-    GIZWITS_KNOWN_PRODUCT_KEYS,
     PRODUCT_KEY_TO_DEVICE_TYPE,
+    PRODUCT_KEY_TO_MODEL_NAME,
 )
 from .icv6_api import ICV6Client, ICV6ConnectionError, ICV6_TCP_PORT
 
 _LOGGER = logging.getLogger(__name__)
+
+# Menu choice only: the entry stores DEVICE_PROTOCOL_GIZWITS and no host.
+CHOICE_GIZWITS_CLOUD = "gizwits_cloud"
+
+REGIONS = {"eu": "Europe", "us": "United States", "cn": "China"}
 
 # Step 1: device-type selector
 STEP_USER_DATA_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_DEVICE_PROTOCOL, default=DEVICE_PROTOCOL_GIZWITS): vol.In(
             {
-                DEVICE_PROTOCOL_GIZWITS: "Gizwits device (Gyre pump, LED lights, Aquarium)",
-                DEVICE_PROTOCOL_ICV6: "ICV6 Controller",
+                DEVICE_PROTOCOL_GIZWITS: "Gyre pump (local network and cloud)",
+                CHOICE_GIZWITS_CLOUD: "Light or aquarium (cloud)",
+                DEVICE_PROTOCOL_ICV6: "ICV6 controller",
             }
         )
     }
@@ -74,9 +81,7 @@ STEP_CLOUD_DATA_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_CLOUD_USERNAME): str,
         vol.Required(CONF_CLOUD_PASSWORD): str,
-        vol.Optional(CONF_CLOUD_REGION, default=DEFAULT_CLOUD_REGION): vol.In(
-            {"eu": "Europe", "us": "United States", "cn": "China"}
-        ),
+        vol.Optional(CONF_CLOUD_REGION, default=DEFAULT_CLOUD_REGION): vol.In(REGIONS),
     }
 )
 
@@ -88,8 +93,10 @@ class MaxspectConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def __init__(self) -> None:
         """Initialise flow state."""
-        self._protocol: str = DEVICE_PROTOCOL_GIZWITS
+        # Holds no host on the cloud path.
         self._lan_data: dict[str, Any] = {}
+        self._account: dict[str, Any] = {}
+        self._devices: dict[str, dict[str, Any]] = {}
 
     @staticmethod
     @callback
@@ -103,11 +110,14 @@ class MaxspectConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Ask whether the user is adding a Gizwits device or an ICV6."""
+        """Ask what kind of device the user is adding."""
         if user_input is not None:
-            self._protocol = user_input[CONF_DEVICE_PROTOCOL]
-            if self._protocol == DEVICE_PROTOCOL_ICV6:
+            choice = user_input[CONF_DEVICE_PROTOCOL]
+            if choice == DEVICE_PROTOCOL_ICV6:
                 return await self.async_step_icv6()
+            if choice == CHOICE_GIZWITS_CLOUD:
+                self._lan_data = {CONF_DEVICE_PROTOCOL: DEVICE_PROTOCOL_GIZWITS}
+                return await self.async_step_cloud()
             return await self.async_step_gizwits_lan()
 
         return self.async_show_form(
@@ -157,7 +167,7 @@ class MaxspectConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     # ------------------------------------------------------------------
-    # Gizwits path: LAN → Cloud (existing behaviour)
+    # Gizwits path: LAN (pump only) → Cloud → Device
     # ------------------------------------------------------------------
 
     async def async_step_gizwits_lan(
@@ -197,48 +207,27 @@ class MaxspectConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            cloud = GizwitsCloudClient(
-                app_id=GIZWITS_APP_ID,
-                username=user_input[CONF_CLOUD_USERNAME],
-                password=user_input[CONF_CLOUD_PASSWORD],
-                region=user_input.get(CONF_CLOUD_REGION, DEFAULT_CLOUD_REGION),
-                session=async_get_clientsession(self.hass),
-            )
-            try:
-                did = await cloud.async_validate(known_keys=GIZWITS_KNOWN_PRODUCT_KEYS)
-            except GizwitsCloudDeviceNotFoundError as err:
-                _LOGGER.warning("Cloud device not found: %s", err)
-                errors["base"] = "cloud_device_not_found"
-            except GizwitsCloudAuthError as err:
-                _LOGGER.warning("Cloud auth failed: %s", err)
-                errors["base"] = "cloud_auth_failed"
-            except GizwitsCloudError as err:
-                _LOGGER.warning("Cloud error during validation: %s", err)
-                errors["base"] = "cloud_auth_failed"
-            except Exception:  # noqa: BLE001
-                _LOGGER.exception("Unexpected error during cloud validation")
-                errors["base"] = "unknown"
-            else:
-                device_name = cloud.device_name or ""
-                # Use host:port as stable unique_id to avoid collisions from user-editable device names
-                unique_id = f"{self._lan_data[CONF_HOST]}:{self._lan_data.get(CONF_PORT, DEFAULT_PORT)}"
-                title = (
-                    f"Maxspect {device_name}"
-                    if device_name
-                    else f"Maxspect {self._lan_data[CONF_HOST]}"
-                )
-                full_data = {
-                    **self._lan_data,
-                    **user_input,
-                    CONF_CLOUD_DID: did,
-                    CONF_CLOUD_PRODUCT_KEY: cloud.product_key or "",
-                    CONF_CLOUD_DEVICE_NAME: device_name,
+            devices = await self._async_list_devices(user_input, errors)
+            if CONF_HOST not in self._lan_data:
+                configured = {
+                    entry.data.get(CONF_CLOUD_DID) for entry in self._async_current_entries()
                 }
-                await self.async_set_unique_id(unique_id)
-                self._abort_if_unique_id_configured()
-                return self.async_create_entry(title=title, data=full_data)
-            finally:
-                await cloud.async_close()
+                new = [
+                    dev for dev in devices
+                    if dev["did"] not in configured
+                    and PRODUCT_KEY_TO_DEVICE_TYPE.get(dev["product_key"]) != DEVICE_TYPE_GYRE
+                ]
+                if devices and not new:
+                    errors["base"] = "cloud_no_new_device"
+                devices = new
+            if not errors and not devices:
+                errors["base"] = "cloud_device_not_found"
+            if not errors:
+                self._account = user_input
+                self._devices = {dev["did"]: dev for dev in devices}
+                if len(devices) == 1:
+                    return await self._async_create_gizwits_entry(devices[0])
+                return await self.async_step_device()
 
         return self.async_show_form(
             step_id="cloud",
@@ -246,18 +235,146 @@ class MaxspectConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+    async def _async_list_devices(
+        self, account: Mapping[str, Any], errors: dict[str, str], every: bool = False
+    ) -> list[dict[str, Any]]:
+        """Return the devices of the account. A failure goes into errors."""
+        cloud = GizwitsCloudClient(
+            app_id=GIZWITS_APP_ID,
+            username=account[CONF_CLOUD_USERNAME],
+            password=account[CONF_CLOUD_PASSWORD],
+            region=account.get(CONF_CLOUD_REGION, DEFAULT_CLOUD_REGION),
+            session=async_get_clientsession(self.hass),
+        )
+        try:
+            return await cloud.async_list_devices(every)
+        except GizwitsCloudAuthError as err:
+            _LOGGER.warning("Cloud login failed: %s", err)
+            errors["base"] = "cloud_auth_failed"
+        except GizwitsCloudError as err:
+            _LOGGER.warning("Cloud error during setup: %s", err)
+            errors["base"] = "cloud_cannot_connect"
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("Unexpected error during cloud setup")
+            errors["base"] = "unknown"
+        finally:
+            await cloud.async_close()
+        return []
+
+    async def async_step_device(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Let the user pick one of several devices."""
+        if user_input is not None:
+            return await self._async_create_gizwits_entry(
+                self._devices[user_input[CONF_CLOUD_DID]]
+            )
+
+        # The end of the device id tells two lamps with the same name apart.
+        labels = {
+            did: " - ".join(filter(None, (
+                dev["name"], PRODUCT_KEY_TO_MODEL_NAME.get(dev["product_key"]), did[-4:],
+            )))
+            for did, dev in self._devices.items()
+        }
+        return self.async_show_form(
+            step_id="device",
+            data_schema=vol.Schema({vol.Required(CONF_CLOUD_DID): vol.In(labels)}),
+        )
+
+    async def _async_create_gizwits_entry(self, device: dict[str, Any]) -> ConfigFlowResult:
+        host = self._lan_data.get(CONF_HOST)
+        # Use host:port as stable unique_id to avoid collisions from user-editable device names
+        unique_id = (
+            f"{host}:{self._lan_data.get(CONF_PORT, DEFAULT_PORT)}" if host else device["did"]
+        )
+        await self.async_set_unique_id(unique_id)
+        self._abort_if_unique_id_configured()
+        name = device["name"] or host or PRODUCT_KEY_TO_MODEL_NAME.get(
+            device["product_key"], device["did"]
+        )
+        return self.async_create_entry(
+            title=f"Maxspect {name}",
+            data={
+                **self._lan_data,
+                **self._account,
+                CONF_CLOUD_DID: device["did"],
+                CONF_CLOUD_PRODUCT_KEY: device["product_key"],
+                CONF_CLOUD_DEVICE_NAME: device["name"],
+            },
+        )
+
+    # ------------------------------------------------------------------
+    # New password after the cloud refused the stored one
+    # ------------------------------------------------------------------
+
+    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
+        """Start when the cloud no longer accepts the stored login."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for the new password and check that it reaches the same device."""
+        entry = self._get_reauth_entry()
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            data = {**entry.data, **user_input}
+            # Every device: the product of an older entry may be one we do not know.
+            devices = await self._async_list_devices(data, errors, every=True)
+            did = entry.data.get(CONF_CLOUD_DID)
+            if not errors and not any(did in (None, "", dev["did"]) for dev in devices):
+                errors["base"] = "wrong_account"
+            if not errors:
+                changed = self.hass.config_entries.async_update_entry(entry, data=data)
+                # The update listener of a running entry reloads it already.
+                if not (changed and entry.update_listeners):
+                    self.hass.config_entries.async_schedule_reload(entry.entry_id)
+                return self.async_abort(reason="reauth_successful")
+
+        region = entry.data.get(CONF_CLOUD_REGION, DEFAULT_CLOUD_REGION)
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_CLOUD_PASSWORD): str,
+                    vol.Optional(CONF_CLOUD_REGION, default=region): vol.In(REGIONS),
+                }
+            ),
+            description_placeholders={"account": entry.data[CONF_CLOUD_USERNAME]},
+            errors=errors,
+        )
+
 
 class MaxspectOptionsFlow(OptionsFlow):
-    """Allow owners to identify pumps when firmware metadata is unreliable."""
+    """Pump identification for the Gyre, clock and edition for the other devices."""
+
+    @property
+    def _device_type(self) -> str:
+        return PRODUCT_KEY_TO_DEVICE_TYPE.get(
+            self.config_entry.data.get(CONF_CLOUD_PRODUCT_KEY, ""), DEVICE_TYPE_GYRE
+        )
+
+    async def async_step_device(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Options of every cloud device but the Gyre."""
+        if user_input is not None:
+            return self.async_create_entry(title="", data=user_input)
+        options = self.config_entry.options
+        schema: dict[vol.Marker, Any] = {
+            vol.Required("clock_sync", default=options.get("clock_sync", True)): bool,
+        }
+        if self._device_type == DEVICE_TYPE_LED_6CH:
+            schema[vol.Required("edition", default=options.get("edition", "regular"))] = vol.In(
+                {"regular": "Regular", "blue": "Blue"}
+            )
+        return self.async_show_form(step_id="device", data_schema=vol.Schema(schema))
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        if (
-            self.config_entry.data.get(CONF_DEVICE_PROTOCOL) == DEVICE_PROTOCOL_ICV6
-            or PRODUCT_KEY_TO_DEVICE_TYPE.get(
-                self.config_entry.data.get(CONF_CLOUD_PRODUCT_KEY, ""), DEVICE_TYPE_GYRE
-            ) != DEVICE_TYPE_GYRE
-        ):
+        if self.config_entry.data.get(CONF_DEVICE_PROTOCOL) == DEVICE_PROTOCOL_ICV6:
             return self.async_abort(reason="options_not_supported")
+        if self._device_type != DEVICE_TYPE_GYRE:
+            return await self.async_step_device()
         models = {-1: "Automatic", 0: "XF330CE", 1: "XF350CE"}
         schema = {
                 vol.Required(key, default=self.config_entry.options.get(key, -1)): vol.In(models)

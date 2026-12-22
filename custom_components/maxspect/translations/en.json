@@ -30,17 +30,42 @@
           "cloud_username": "Email",
           "cloud_password": "Password",
           "cloud_region": "Region"
+        },
+        "data_description": {
+          "cloud_region": "Accounts belong to one region. The Syna-G app uses United States unless you chose another region in the app."
+        }
+      },
+      "device": {
+        "title": "Choose the device",
+        "description": "This account has several devices. Choose the one to add.",
+        "data": {
+          "cloud_did": "Device"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Log in again",
+        "description": "The cloud no longer accepts the saved login of {account}. Enter the current password.",
+        "data": {
+          "cloud_password": "Password",
+          "cloud_region": "Region"
+        },
+        "data_description": {
+          "cloud_region": "Accounts belong to one region. The Syna-G app uses United States unless you chose another region in the app."
         }
       }
     },
     "error": {
       "cannot_connect": "Failed to connect to the device. Check the IP address and ensure the device is on the same network.",
-      "cloud_auth_failed": "Cloud login failed. Check your Syna-G+ Cloud credentials and region.",
-      "cloud_device_not_found": "Login succeeded but no devices were found on this account. Check that the device is bound to this account in the Syna-G+ app, and that the correct region is selected.",
+      "cloud_auth_failed": "Wrong login. Check the email, the password and the region.",
+      "cloud_cannot_connect": "Cannot reach the cloud, or it did not answer correctly. Try again in a few minutes.",
+      "cloud_device_not_found": "Login succeeded but no supported Maxspect devices were found on this account. Check that the device is bound to this account in the Syna-G+ app, and that the correct region is selected.",
+      "cloud_no_new_device": "This account has no other light or aquarium to add. Devices that are already set up are left out. To add a pump, start again and choose Gyre pump.",
+      "wrong_account": "This device is not on the account in this region. Check the region.",
       "unknown": "An unexpected error occurred."
     },
     "abort": {
-      "already_configured": "This device is already configured."
+      "already_configured": "This device is already configured.",
+      "reauth_successful": "The login was updated."
     }
   },
   "options": {
@@ -55,10 +80,21 @@
           "device_mac": "Device MAC address (optional)",
           "firmware_version": "App-confirmed firmware version (fallback only)"
         }
+      },
+      "device": {
+        "title": "Device options",
+        "data": {
+          "clock_sync": "Set the device clock automatically",
+          "edition": "Edition"
+        },
+        "data_description": {
+          "clock_sync": "Schedules run on the clock of the device.",
+          "edition": "Printed on the lamp. It only changes names and colour modes in Home Assistant."
+        }
       }
     },
     "error": {"invalid_options": "Check the pump models and the device MAC address."},
-    "abort": {"options_not_supported": "These options are available for Gyre controllers only."}
+    "abort": {"options_not_supported": "This device has no options."}
   },
   "entity": {
     "button": {
