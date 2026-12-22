@@ -250,8 +250,7 @@ def _remember(attrs: Attrs) -> dict[str, Any]:
 
 def _write_mode(attrs: Attrs, option: str) -> Changes:
     _need_no_preview(attrs)
-    if attrs.get("mode") is None:
-        refuse("The mode of the lamp is not known yet. Try again later.")
+    _need_mode(attrs)
     return {"mode": MODES.index(option)}
 
 

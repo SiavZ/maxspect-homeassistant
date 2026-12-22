@@ -443,7 +443,7 @@ WRITES = {
     "easy_setup": lambda a: act("easy_setup", a, mode="manual", species="sps"),
 }
 MODES = {  # the modes in which each write is allowed
-    "mode": {0, 1, 2, 3, 77}, "power on": {None, 0, 1, 2, 3, 77}, "easy_setup": {0, 1, 2, 77}, "channel": {0},
+    "mode": {0, 1, 2, 77}, "power on": {None, 0, 1, 2, 3, 77}, "easy_setup": {0, 1, 2, 77}, "channel": {0},
     **dict.fromkeys(("color", "moonlight", "moonlight off", "moon color", "moon level", "lunar", "moon preview"),
                     {0, 1}),
     **dict.fromkeys(("acclimation", "days", "start", "schedule preview", "start_demo", "set_schedule",
