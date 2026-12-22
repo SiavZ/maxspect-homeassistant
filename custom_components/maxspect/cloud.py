@@ -7,11 +7,17 @@ Gyre LAN commands. Cloud status supplements attributes received over LAN.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import time
 from typing import Any
 
 import aiohttp
+
+from homeassistant.exceptions import HomeAssistantError
+
+from .const import GIZWITS_KNOWN_PRODUCT_KEYS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -24,14 +30,26 @@ REGION_URLS: dict[str, str] = {
 
 # Token refresh buffer — refresh 5 minutes before actual expiry
 _TOKEN_REFRESH_BUFFER = 300
+_DEFAULT_TOKEN_LIFETIME = 7200
+_TIMEOUT = aiohttp.ClientTimeout(total=15)
+_PAGE_SIZE = 20
+
+# Gizwits error codes
+_TOKEN_REJECTED = {9004, 9005, 9006}
+_WRONG_LOGIN = {9004, 9005, 9020}
+_INVALID_ATTRIBUTE = 9025
+_RATE_LIMITED = 9041
+_DEVICE_OFFLINE = 9042
 
 
-class GizwitsCloudError(Exception):
+class GizwitsCloudError(HomeAssistantError):
     """Error communicating with the Gizwits Cloud API."""
+
+    code: int | None = None
 
 
 class GizwitsCloudAuthError(GizwitsCloudError):
-    """Authentication failure — bad credentials or wrong region."""
+    """Wrong user or password, or an account of another region."""
 
 
 class GizwitsCloudDeviceNotFoundError(GizwitsCloudError):
@@ -57,7 +75,7 @@ class GizwitsCloudClient:
         self._session = session
         self._token: str | None = None
         self._token_expiry: float = 0
-        self._uid: str | None = None
+        self._token_lock = asyncio.Lock()
         self._did: str | None = None
         self._product_key: str | None = None
         self._device_name: str | None = None
@@ -96,202 +114,205 @@ class GizwitsCloudClient:
             await self._session.close()
             self._session = None
 
-    # -- Authentication ------------------------------------------------
+    # -- Requests ------------------------------------------------------
 
-    def _headers(self) -> dict[str, str]:
-        headers: dict[str, str] = {
-            "X-Gizwits-Application-Id": self._app_id,
-            "Content-Type": "application/json",
-        }
-        if self._token:
-            headers["X-Gizwits-User-token"] = self._token
-        return headers
+    async def _send(
+        self,
+        method: str,
+        path: str,
+        *,
+        token: str | None = None,
+        payload: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Send one request. Every failure is a GizwitsCloudError without server text."""
+        headers = {"X-Gizwits-Application-Id": self._app_id}
+        if token:
+            headers["X-Gizwits-User-token"] = token
+        try:
+            async with self._get_session().request(
+                method, f"{self._base_url}{path}",
+                json=payload, params=params, headers=headers, timeout=_TIMEOUT,
+            ) as resp:
+                status = resp.status
+                body = await resp.read()
+        except TimeoutError as err:
+            raise GizwitsCloudError("The cloud did not answer in time.") from err
+        except aiohttp.ClientError as err:
+            raise GizwitsCloudError(
+                f"Cannot reach the cloud ({type(err).__name__})."
+            ) from err
 
-    async def async_login(self) -> None:
-        """Log in and obtain a user token."""
-        session = self._get_session()
-        url = f"{self._base_url}/app/login"
-        payload = {"username": self._username, "password": self._password}
-
-        async with session.post(url, json=payload, headers=self._headers()) as resp:
-            body = await resp.text()
-            if resp.status != 200:
-                _LOGGER.warning(
-                    "Cloud login failed (HTTP %s) at %s: %s",
-                    resp.status, self._base_url, body,
-                )
-                raise GizwitsCloudAuthError(
-                    f"Login failed (HTTP {resp.status}): {body}"
-                )
-            try:
-                data = await resp.json(content_type=None)
-            except Exception as err:  # noqa: BLE001
-                raise GizwitsCloudAuthError(
-                    f"Login response not valid JSON: {body}"
-                ) from err
+        try:
+            # A successful control call has an empty body.
+            data = json.loads(body) if body.strip() else {}
+        except ValueError:
+            data = None
 
         # Gizwits sometimes returns HTTP 200 with an error_code in the body
         # instead of a proper 4xx (e.g. error_code=9004 for bad credentials).
-        if "error_code" in data:
-            _LOGGER.warning(
-                "Cloud login rejected by server (error_code=%s): %s",
-                data["error_code"], data.get("detail", "no detail"),
-            )
-            raise GizwitsCloudAuthError(
-                f"Login rejected (error_code={data['error_code']}): "
-                f"{data.get('detail', 'check credentials and region')}"
-            )
+        code = data.get("error_code") if isinstance(data, dict) else None
+        if status == 200 and not code:
+            if not isinstance(data, dict):
+                raise GizwitsCloudError("The cloud gave an answer that cannot be read.")
+            return data
 
-        if "token" not in data:
-            raise GizwitsCloudAuthError(
-                f"Login response missing token field: {data}"
+        if code == _DEVICE_OFFLINE:
+            message = "The device is offline."
+        elif code == _RATE_LIMITED or status == 429:
+            message = "Too many requests. Try again in a minute."
+        elif code == _INVALID_ATTRIBUTE:
+            names = ", ".join((payload or {}).get("attrs", ()))
+            message = f"The device does not accept: {names}."
+        else:
+            reason = f"error {code}" if code else f"HTTP {status}"
+            message = f"The cloud refused the request ({reason})."
+        error = GizwitsCloudError(message)
+        error.code = code
+        raise error
+
+    async def _request(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
+        """Send a request with a token. Log in again once when the token is rejected."""
+        token = await self._valid_token()
+        try:
+            return await self._send(method, path, token=token, **kwargs)
+        except GizwitsCloudError as err:
+            if err.code not in _TOKEN_REJECTED:
+                raise
+        token = await self._valid_token(rejected=token)
+        return await self._send(method, path, token=token, **kwargs)
+
+    # -- Authentication ------------------------------------------------
+
+    async def async_login(self) -> None:
+        """Log in and obtain a user token."""
+        try:
+            data = await self._send(
+                "POST", "/app/login",
+                payload={"username": self._username, "password": self._password},
             )
+        except GizwitsCloudError as err:
+            if err.code in _WRONG_LOGIN:
+                raise GizwitsCloudAuthError(
+                    f"Wrong user, password or region (error {err.code})."
+                ) from err
+            raise
+        if not data.get("token"):
+            raise GizwitsCloudError("The cloud gave no login token.")
 
         self._token = data["token"]
-        self._uid = data.get("uid")
-        self._token_expiry = time.time() + data.get("expire_at", 7200)
-        _LOGGER.debug("Cloud login OK, uid=%s", self._uid)
+        # expire_at is a date in Unix seconds, not a duration.
+        expire_at = data.get("expire_at")
+        self._token_expiry = (
+            expire_at if isinstance(expire_at, (int, float))
+            else time.time() + _DEFAULT_TOKEN_LIFETIME
+        )
+        _LOGGER.debug("Cloud login OK")
 
-    async def _ensure_token(self) -> None:
-        """Refresh the token if expired or about to expire."""
-        if not self._token or time.time() >= self._token_expiry - _TOKEN_REFRESH_BUFFER:
-            await self.async_login()
+    async def _valid_token(self, rejected: str | None = None) -> str:
+        """Return a token, after a new login if it is missing, old or the rejected one."""
+        async with self._token_lock:
+            if (
+                not self._token
+                or self._token == rejected
+                or time.time() >= self._token_expiry - _TOKEN_REFRESH_BUFFER
+            ):
+                await self.async_login()
+            return self._token
 
     # -- Device discovery ----------------------------------------------
+
+    async def async_list_devices(self) -> list[dict[str, Any]]:
+        """Return every known Maxspect device on the account."""
+        found: dict[str, dict[str, Any]] = {}
+        skip = 0
+        while True:
+            data = await self._request(
+                "GET", "/app/bindings", params={"limit": _PAGE_SIZE, "skip": skip},
+            )
+            page = data.get("devices")
+            if not isinstance(page, list):
+                raise GizwitsCloudError("The cloud gave no device list.")
+            new = {
+                dev["did"]: dev for dev in page
+                if dev.get("did") and dev["did"] not in found
+            }
+            found.update(new)
+            skip += len(page)
+            # "not new": a server that ignores skip must not keep us here.
+            if len(page) < _PAGE_SIZE or not new:
+                break
+
+        devices = [
+            {
+                "did": did,
+                "product_key": dev["product_key"],
+                "name": dev.get("dev_alias") or "",
+                "is_online": dev.get("is_online"),
+            }
+            for did, dev in found.items()
+            if dev.get("product_key") in GIZWITS_KNOWN_PRODUCT_KEYS
+        ]
+        _LOGGER.debug(
+            "Cloud account has %d devices, %d known. Unknown product keys: %s",
+            len(found), len(devices),
+            sorted({str(dev.get("product_key")) for dev in found.values()}
+                   - GIZWITS_KNOWN_PRODUCT_KEYS),
+        )
+        return devices
 
     async def async_discover_device(
         self,
         product_key: str | None = None,
         known_keys: frozenset[str] | None = None,
     ) -> str:
-        """Find the first device matching any known product key, or any bound device.
-
-        Returns the device DID and stores it for subsequent calls.
-        Falls back to the first bound device if no known key matches,
-        logging the actual product key to aid support for new models.
-        """
-        await self._ensure_token()
-        session = self._get_session()
-        url = f"{self._base_url}/app/bindings"
-
-        async with session.get(url, headers=self._headers()) as resp:
-            if resp.status != 200:
-                body = await resp.text()
-                raise GizwitsCloudError(
-                    f"Bindings request failed (HTTP {resp.status}): {body}"
-                )
-            data = await resp.json(content_type=None)
-
-        devices = data.get("devices", [])
-        accepted_keys = known_keys or ({product_key} if product_key else set())
-
-        _LOGGER.debug(
-            "Bound devices on account %s (%s): %s",
-            self._username, self._base_url,
-            [
-                {"did": d.get("did"), "product_key": d.get("product_key"),
-                 "alias": d.get("dev_alias"), "online": d.get("is_online")}
-                for d in devices
-            ],
-        )
-
-        for dev in devices:
-            if dev.get("product_key") in accepted_keys:
+        """Select the first known device, for entries without a stored device id."""
+        accepted_keys = known_keys or ({product_key} if product_key else GIZWITS_KNOWN_PRODUCT_KEYS)
+        for dev in await self.async_list_devices():
+            if dev["product_key"] in accepted_keys:
                 self._did = dev["did"]
-                self._product_key = dev.get("product_key")
-                self._device_name = dev.get("dev_alias") or None
-                _LOGGER.debug(
-                    "Discovered device did=%s product_key=%s alias=%s (online=%s)",
-                    self._did, self._product_key, self._device_name, dev.get("is_online"),
-                )
+                self._product_key = dev["product_key"]
+                self._device_name = dev["name"] or None
                 return self._did
-
-        # No known product_key match — fall back to the first bound device.
-        # This handles models whose product_key has not yet been added.
-        if devices:
-            dev = devices[0]
-            self._did = dev["did"]
-            self._product_key = dev.get("product_key")
-            self._device_name = dev.get("dev_alias") or None
-            _LOGGER.warning(
-                "No known Maxspect device found on account %s (%s). "
-                "Falling back to first bound device: did=%s product_key=%s. "
-                "Please report this product_key so it can be added to the integration.",
-                self._username, self._base_url,
-                self._did, dev.get("product_key"),
-            )
-            return self._did
-
-        _LOGGER.warning(
-            "No devices found on account %s (%s). "
-            "Check that the device is bound to this account and that the "
-            "correct region is selected.",
-            self._username, self._base_url,
-        )
         raise GizwitsCloudDeviceNotFoundError(
-            "No devices found on this account — "
-            "verify the device is bound to this account and the region is correct"
+            "No known Maxspect device on this account. Check the account and the region."
         )
 
-    # -- Device control ------------------------------------------------
+    async def async_is_online(self, did: str | None = None) -> bool | None:
+        """Return whether the cloud sees the device, None when it does not say."""
+        data = await self._request("GET", f"/app/devices/{self._target(did)}")
+        online = data.get("is_online")
+        return None if online is None else bool(online)
 
-    async def async_set_attr(self, attr: str, value: Any, did: str | None = None) -> None:
-        """Send a single attribute control command to the device."""
+    def _target(self, did: str | None) -> str:
         target = did or self._did
         if not target:
             raise GizwitsCloudError("No device ID — call async_discover_device first")
+        return target
 
-        await self._ensure_token()
-        session = self._get_session()
-        url = f"{self._base_url}/app/control/{target}"
-        payload: dict[str, Any] = {"attrs": {attr: value}}
+    # -- Device control ------------------------------------------------
 
-        _LOGGER.debug(
-            "Cloud control → did=%s payload=%s", target, payload
+    async def async_set_attrs(self, attrs: dict[str, Any], did: str | None = None) -> None:
+        """Send several attributes to the device in one call."""
+        await self._request(
+            "POST", f"/app/control/{self._target(did)}", payload={"attrs": attrs},
         )
-        async with session.post(url, json=payload, headers=self._headers()) as resp:
-            body = await resp.text()
-            if resp.status != 200:
-                _LOGGER.warning(
-                    "Cloud control failed (HTTP %s) for did=%s payload=%s: %s",
-                    resp.status, target, payload, body,
-                )
-                raise GizwitsCloudError(
-                    f"Control failed (HTTP {resp.status}): {body}"
-                )
-            _LOGGER.debug(
-                "Cloud control OK (HTTP %s) did=%s %s=%s",
-                resp.status, target, attr, value,
-            )
+        _LOGGER.debug("Cloud control OK: %s", ", ".join(attrs))
+
+    async def async_set_attr(self, attr: str, value: Any, did: str | None = None) -> None:
+        """Send a single attribute to the device."""
+        await self.async_set_attrs({attr: value}, did)
 
     async def async_set_mode(self, mode: int, did: str | None = None) -> None:
         """Send a Mode control command to the device (Gyre devices)."""
-        await self.async_set_attr("Mode", mode, did)
+        await self.async_set_attrs({"Mode": mode}, did)
 
     async def async_get_device_status(
         self, did: str | None = None,
     ) -> dict[str, Any]:
         """Get latest device attributes from the cloud."""
-        target = did or self._did
-        if not target:
-            raise GizwitsCloudError("No device ID")
-
-        await self._ensure_token()
-        session = self._get_session()
-        url = f"{self._base_url}/app/devdata/{target}/latest"
-
-        async with session.get(url, headers=self._headers()) as resp:
-            if resp.status != 200:
-                body = await resp.text()
-                raise GizwitsCloudError(
-                    f"Status request failed (HTTP {resp.status}): {body}"
-                )
-            data = await resp.json(content_type=None)
-
-        _LOGGER.debug(
-            "Cloud status for did=%s: attr=%s",
-            target, data.get("attr"),
-        )
+        data = await self._request("GET", f"/app/devdata/{self._target(did)}/latest")
+        _LOGGER.debug("Cloud status: %s", ", ".join(data.get("attr") or ()))
         return data
 
     async def async_validate(
@@ -299,6 +320,6 @@ class GizwitsCloudClient:
         product_key: str | None = None,
         known_keys: frozenset[str] | None = None,
     ) -> str:
-        """Login, discover device, return DID. Used by config flow."""
+        """Login, discover device, return DID."""
         await self.async_login()
         return await self.async_discover_device(product_key=product_key, known_keys=known_keys)
