@@ -532,6 +532,26 @@ async def test_no_poll_request_while_a_write_is_on_its_way(hass, cloud, answer) 
     assert _sent(cloud) == [{"MODE": "shutDown"}]
 
 
+async def test_no_poll_request_after_unload(hass, cloud) -> None:
+    coordinator = await _setup(hass)
+
+    async def _status(*args, **kwargs):
+        await coordinator.async_shutdown()
+        return {"attr": REPORT | {"MODE": 1}}
+
+    cloud.async_get_device_status = AsyncMock(side_effect=_status)
+    await coordinator.async_refresh()
+    assert _sent(cloud) == []
+
+
+async def test_product_knows_that_polling_is_off(hass, cloud) -> None:
+    coordinator = await _setup(hass)
+    assert "_polling_off" not in coordinator.attrs
+    hass.config_entries.async_update_entry(coordinator.config_entry, pref_disable_polling=True)
+    coordinator.async_update_listeners()
+    assert coordinator.attrs["_polling_off"] is True
+
+
 @pytest.mark.parametrize("product", [replace(
     PRODUCT, clock=lambda now: {"time": b"\1"}, poll=lambda attrs: {"MODE": 0} if attrs["MODE"] == 1 else None,
 )])
