@@ -262,6 +262,8 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             "_edition": self.config_entry.options.get("edition", "regular"),
             "_held": list(self._held),
         }
+        if self.config_entry.pref_disable_polling:
+            self.attrs["_polling_off"] = True
         self._remember(self.product.remember(self.attrs))
 
     def _remember(self, values: Mapping[str, Any]) -> None:
@@ -491,6 +493,8 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
     async def _async_request(self, build: Callable[[Attrs], dict[str, Any] | None]) -> None:
         """Send what `build` makes of the newest known values. It is neither held nor shown."""
         async with self._control_lock:
+            if self._shutdown_requested:
+                return
             self._rebuild_attrs()
             if changes := build(self.attrs):
                 if wire := encode(self.product, changes):
