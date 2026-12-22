@@ -34,7 +34,7 @@ class DescribedLight(DescribedEntity, LightEntity):
 
     def __init__(self, coordinator: MaxspectCoordinator, description: Light) -> None:
         super().__init__(coordinator, description)
-        self._attr_color_mode = ColorMode.RGB if description.rgb else ColorMode.BRIGHTNESS
+        self._attr_color_mode = ColorMode.RGB if description.rgb else ColorMode.ONOFF
         self._attr_supported_color_modes = {self._attr_color_mode}
         if description.effects:
             self._attr_supported_features = LightEntityFeature.EFFECT
