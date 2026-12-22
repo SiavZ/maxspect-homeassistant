@@ -5,8 +5,14 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+import voluptuous as vol
+from voluptuous.humanize import humanize_error
+
 from homeassistant.components.switch import SwitchEntity
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.const import ATTR_ENTITY_ID
+from homeassistant.core import HomeAssistant, ServiceCall, callback
+from homeassistant.helpers import config_validation as cv, entity_platform
+from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import MaxspectConfigEntry
@@ -21,7 +27,8 @@ from .const import (
     DEVICE_TYPE_LED_E8,
 )
 from .coordinator import MaxspectCoordinator
-from .entity import ICV6Entity, MaxspectEntity
+from .devices.base import Switch, refuse
+from .entity import DescribedEntity, ICV6Entity, MaxspectEntity, described_entities
 from .icv6_coordinator import ICV6Coordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -67,11 +74,29 @@ async def async_setup_entry(
 
     # ── Gizwits path ─────────────────────────────────────────────────────
     assert isinstance(coordinator, MaxspectCoordinator)
-    async_add_entities([MaxspectPowerSwitch(coordinator)])
+    async_add_entities([
+        MaxspectPowerSwitch(coordinator),
+        *described_entities(coordinator, Switch, DescribedSwitch),
+    ])
+    platform = entity_platform.async_get_current_platform()
+    for name in coordinator.product.actions:
+        # Products share names but not fields: the entity checks the fields.
+        platform.async_register_entity_service(
+            name, cv.make_entity_service_schema({}, extra=vol.ALLOW_EXTRA), _async_run_action
+        )
+
+
+async def _async_run_action(entity: Entity, call: ServiceCall) -> None:
+    if isinstance(entity, MaxspectPowerSwitch):
+        fields = {key: value for key, value in call.data.items() if key not in cv.ENTITY_SERVICE_FIELDS}
+        await entity.async_run_action(call.service, fields)
+    elif entity.entity_id in call.data.get(ATTR_ENTITY_ID, ()):
+        refuse("Use the power switch of the device as the target of this action.")
+    # Otherwise the target was a device or an area, and this is just another switch in it.
 
 
 # ---------------------------------------------------------------------------
-# Gizwits power switch (unchanged)
+# Gizwits switches
 # ---------------------------------------------------------------------------
 
 class MaxspectPowerSwitch(MaxspectEntity, SwitchEntity):
@@ -91,7 +116,9 @@ class MaxspectPowerSwitch(MaxspectEntity, SwitchEntity):
         )
 
     @property
-    def is_on(self) -> bool:
+    def is_on(self) -> bool | None:
+        if self.coordinator.device_type != DEVICE_TYPE_GYRE:
+            return self.coordinator.product.is_on(self.coordinator.attrs)
         if self.coordinator.data is None:
             return False
         return self.coordinator.data.is_on
@@ -101,6 +128,30 @@ class MaxspectPowerSwitch(MaxspectEntity, SwitchEntity):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self.coordinator.async_set_power(False)
+
+    async def async_run_action(self, name: str, fields: dict[str, Any]) -> None:
+        action = self.coordinator.product.actions.get(name)
+        if action is None:
+            refuse(f"This device does not have the action {name}.")
+        try:
+            values = action.schema(fields)
+        except vol.Invalid as err:
+            refuse(humanize_error(fields, err))
+        await self.coordinator.async_write(lambda attrs: action.build(attrs, values))
+
+
+class DescribedSwitch(DescribedEntity, SwitchEntity):
+    """A switch of a product."""
+
+    @property
+    def is_on(self) -> bool | None:
+        return self._read()
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._async_write(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._async_write(False)
 
 
 # ---------------------------------------------------------------------------

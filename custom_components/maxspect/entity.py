@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo, CONNECTION_NETWORK_MAC, format_mac
@@ -14,6 +16,7 @@ from .const import (
     PRODUCT_KEY_TO_MODEL_NAME,
 )
 from .coordinator import MaxspectCoordinator
+from .devices.base import Described
 from .gyre_program import decode_serial_number
 
 
@@ -32,13 +35,14 @@ class MaxspectEntity(CoordinatorEntity[MaxspectCoordinator]):
         if pk == "cd01d1f3ab2647ea9da51e045cf53d61" and options.get("model_a") == options.get("model_b"):
             model = {0: "Gyre XF330CE", 1: "Gyre XF350CE"}.get(options.get("model_a"), model)
         cloud_name = coordinator.config_entry.data.get(CONF_CLOUD_DEVICE_NAME, "")
-        device_name = f"Maxspect {cloud_name}" if cloud_name else f"Maxspect {host}"
+        device_name = f"Maxspect {cloud_name or host or device_id}"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, device_id)},
             name=device_name,
             manufacturer="Maxspect",
             model=model,
         )
+        self._attr_device_info.update(coordinator.product.info(coordinator.attrs))
         serial = decode_serial_number(coordinator.client.state.generic_attrs.get("Serial_Number"))
         if serial:
             self._attr_device_info["serial_number"] = serial
@@ -47,6 +51,50 @@ class MaxspectEntity(CoordinatorEntity[MaxspectCoordinator]):
             self._attr_device_info["connections"] = {(CONNECTION_NETWORK_MAC, format_mac(mac))}
         if version := options.get("firmware_version"):
             self._attr_device_info["sw_version"] = version
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.online
+
+
+class DescribedEntity(MaxspectEntity):
+    """One entity of a Product. The subclass maps `read` and `write` to its platform."""
+
+    entity_description: Described
+
+    def __init__(self, coordinator: MaxspectCoordinator, description: Described) -> None:
+        super().__init__(coordinator)
+        self.entity_description = description
+        base = coordinator.config_entry.unique_id or coordinator.client.host
+        self._attr_unique_id = f"{base}_{description.key}"
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.entity_description.usable(self.coordinator.attrs)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        extra = self.entity_description.extra
+        return extra(self.coordinator.attrs) if extra else None
+
+    def _read(self) -> Any:
+        return self.entity_description.read(self.coordinator.attrs)
+
+    async def _async_write(self, value: Any) -> None:
+        await self.coordinator.async_write(lambda attrs: self.entity_description.write(attrs, value))
+
+
+def described_entities(
+    coordinator: Any, kind: type[Described], entity_class: type[DescribedEntity]
+) -> list[DescribedEntity]:
+    """The entities of one kind that this device has. An ICV6 hub has none."""
+    if not isinstance(coordinator, MaxspectCoordinator):
+        return []
+    return [
+        entity_class(coordinator, description)
+        for description in coordinator.product.entities
+        if isinstance(description, kind) and description.exists(coordinator.attrs)
+    ]
 
 
 class MaxspectReportedEntity(MaxspectEntity):
