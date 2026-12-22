@@ -77,11 +77,9 @@ def _on_step(value: float, step: float = 1) -> float:
 
 
 def _power(attrs: Attrs, on: bool) -> Changes:
-    if not on:
-        return {"Mode_Run": _OFF}
-    if attrs.get("Mode_Run") != _OFF:
+    if on and attrs.get("Mode_Run") != _OFF:
         _need_normal(attrs)
-    return {"Mode_Run": _NORMAL}
+    return {"Mode_Run": _NORMAL if on else _OFF, "_feeding_until": 0}
 
 
 def _set_run_mode(attrs: Attrs, option: str) -> Changes:
@@ -90,21 +88,32 @@ def _set_run_mode(attrs: Attrs, option: str) -> Changes:
         _need_normal(attrs)
     if mode == _WATER_CHANGE:
         _need_normal(attrs)
-    if mode == _FEEDING and not _need_blob(attrs, "Manual_Feed")[1]:
-        refuse("Set the feeding duration first.")
-    return {"Mode_Run": mode}
+    until = 0
+    if mode == _FEEDING:
+        if not (duration := _need_blob(attrs, "Manual_Feed")[1]):
+            refuse("Set the feeding duration first.")
+        until = dt_util.utcnow().timestamp() + duration * 300
+    return {"Mode_Run": mode, "_feeding_until": until}
 
 
-def _follow_up(attrs: Attrs, sent: dict[str, Any]) -> tuple[float, Callable[[Attrs], Changes | None]] | None:
-    """The app, not the tank, ends the feeding."""
-    # shortcut: also ends a feeding restarted in the app before the time is over, and is lost
-    # when Home Assistant restarts; remove it when a real tank proves to end feeding by itself
-    if sent.get("Mode_Run") != _FEEDING or not (feed := attrs.get("Manual_Feed")):
-        return None
-    return feed[1] * 300, lambda now: {"Mode_Run": _NORMAL} if now.get("Mode_Run") == _FEEDING else None
+def _feeding_is_over(attrs: Attrs) -> bool:
+    """The time of a feeding started here has passed."""
+    return 0 < attrs.get("_feeding_until", 0) <= dt_util.utcnow().timestamp()
+
+
+def _remember(attrs: Attrs) -> dict[str, Any]:
+    # Not before the time has passed: the cloud can still report the mode from before our own write.
+    if _feeding_is_over(attrs) and attrs.get("Mode_Run") not in (None, _FEEDING):
+        return {"_feeding_until": 0}
+    return {}
 
 
 def _poll(attrs: Attrs) -> dict[str, Any] | None:
+    if attrs.get("Mode_Run") == _FEEDING and _feeding_is_over(attrs):
+        # The app, not the tank, ends a feeding. Much time left: somebody started a new one on the phone.
+        left = _seconds("Countdown_Feed", _FEEDING)(attrs)
+        if left is None or left <= 90:
+            return {"Mode_Run": _NORMAL}
     return {
         _FEEDING: {"Countdown_Feed": _ASK_TIME},
         _WATER_CHANGE: {"Countdown_Water_Exchange": _ASK_TIME},
@@ -141,7 +150,7 @@ def _set_water_time(attrs: Attrs, option: str) -> Changes:
 def _pump_switch(key: str, label: str, name: str) -> Switch:
     def write(attrs: Attrs, on: bool) -> Changes:
         level = _need_blob(attrs, name)[1]
-        if not 1 <= level <= 10:
+        if on and not 1 <= level <= 10:
             refuse("The stored level is not valid. Set the level first.")
         return {name: bytes([on, level])}
 
@@ -227,8 +236,8 @@ def _wave_bytes(pump: str, mode: int, flow: float, seconds: float | None) -> byt
 
 def _set_wave_pumps(attrs: Attrs, data: dict[str, Any]) -> Changes:
     _need_normal(attrs)
-    if attrs.get("Mode_Wave_Pump") != 0:
-        refuse("The Gyre flow pumps are not on. Turn them on first.")
+    if attrs.get("Mode_Wave_Pump") == 2:
+        refuse("The Gyre flow pumps are off. Turn them on first.")
     mode_a, mode_b = _code(WAVE_MODES, data["mode_a"]), _code(WAVE_MODES, data["mode_b"])
     if mode_a == 0 and mode_b in (5, 6):
         refuse("Pump B can only follow pump A when pump A is not at constant speed.")
@@ -323,7 +332,7 @@ def _need_lamp(attrs: Attrs) -> bytearray:
 
 
 def _set_lamp(attrs: Attrs, wanted: dict[str, Any]) -> Changes:
-    data = _need_lamp(attrs)
+    data = _need_lamp(attrs) if wanted["on"] else _need_blob(attrs, "bak11")
     # A light that is already on keeps its timer.
     data[0] = (data[0] or 1) if wanted["on"] else 0
     return {"bak11": bytes(data)}
@@ -411,7 +420,7 @@ PRODUCT = Product(
     info=_info,
     clock=_clock,
     poll=_poll,
-    follow_up=_follow_up,
+    remember=_remember,
     actions={
         "set_wave_pumps": Action(
             schema=vol.Schema({
