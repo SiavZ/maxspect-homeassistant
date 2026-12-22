@@ -24,6 +24,7 @@ import struct
 import time
 from datetime import datetime, timedelta
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -50,10 +51,12 @@ from .const import (
     MODE_OFF,
     MODE_ON,
     MODE_EXIT_FEED,
+    MODE_FEED,
     MODE_PROGRAMMING,
     MODE_WATER_FLOW,
     POLL_INTERVAL,
 )
+from .gyre_program import decode_program
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -62,6 +65,16 @@ READ_STATE_NOTIFY = bytes([ACTION_READ]) + b"\x00\x04\x00\x00\x00\x00"
 
 # Request all 47 schema data points, including settings and diagnostics.
 READ_CONFIG_DPS = bytes([ACTION_READ]) + b"\x7f\xff\xff\xff\xff\xff"
+
+# The only data points Home Assistant may write: lowest and highest value, or a full-length blob.
+_WRITE_RANGES = {2: (1, 1), 18: (0, 5), 19: (5, 120), 20: (0, 1), 21: (0, 1), 22: (0, 100)}
+_WRITE_BLOBS = (34, 35, 36)
+
+# The pump does not report these back with the value that was sent.
+_NOT_CONFIRMED = ("Factory_Settings", "Time")
+
+# Seconds to wait for the report of a write: before and after asking for a full status.
+_CONFIRM_WAITS = (2.0, 6.0)
 
 
 class MaxspectConnectionError(Exception):
@@ -170,19 +183,43 @@ def _dp_data_offset(flags: bytes, dp_id: int) -> int:
     return offset
 
 
-def _dp_attr_flags(dp_id: int) -> bytes:
-    """Build 6-byte attr_flags with a single DP bit set."""
-    flags = bytearray(ATTR_FLAGS_LEN)
-    byte_idx = ATTR_FLAGS_LEN - 1 - (dp_id // 8)
-    bit_idx = dp_id % 8
-    if 0 <= byte_idx < ATTR_FLAGS_LEN:
-        flags[byte_idx] = 1 << bit_idx
-    return bytes(flags)
+def _write_payload(values: Mapping[str, int | bytes]) -> bytes:
+    """Build a write payload: [0x11] [flags (6B)] [values, ordered by data point ID].
+
+    A flagged data point without its full value makes the pump use leftover bytes,
+    so anything unknown, short or out of range raises.
+    """
+    flags, data = 0, b""
+    for dp, value in sorted((GYRE_DP_NAMES.index(name), value) for name, value in values.items()):
+        if dp in _WRITE_BLOBS:
+            valid = type(value) is bytes and len(value) == DP_LENGTHS[dp] and (
+                dp == 34 or bool(decode_program(value, scheduled=dp == 36))
+            )
+        else:
+            low, high = _WRITE_RANGES.get(dp, (1, 0))
+            valid = type(value) is int and low <= value <= high
+        if not valid:
+            raise ValueError(f"Refusing to write {GYRE_DP_NAMES[dp]}: the value or the attribute is not allowed")
+        flags |= 1 << dp
+        data += value if isinstance(value, bytes) else bytes([value])
+    if not flags:
+        raise ValueError("Nothing to write")
+    return bytes([ACTION_WRITE]) + flags.to_bytes(ATTR_FLAGS_LEN, "big") + data
 
 
 def _build_write_payload(dp_id: int, value: int) -> bytes:
-    """Build a write payload for a uint8 DP: [0x11] [flags (6B)] [value (1B)]."""
-    return bytes([ACTION_WRITE]) + _dp_attr_flags(dp_id) + bytes([value & 0xFF])
+    """Build a write payload for one data point."""
+    return _write_payload({GYRE_DP_NAMES[dp_id]: value})
+
+
+def _report_confirms(name: str, sent: int | bytes, reported: Any) -> bool:
+    if name == "Mode":
+        return _mode_matches_request(sent, reported)
+    if isinstance(sent, bytes):
+        # Decoded, because the pump may count one trailing zero in the length byte.
+        scheduled = name == "Auto"
+        return decode_program(sent, scheduled=scheduled) == decode_program(reported, scheduled=scheduled)
+    return sent == reported
 
 
 def _mode_matches_request(requested: int, reported: int) -> bool:
@@ -287,6 +324,9 @@ class MaxspectClient:
         self._mode_lock = asyncio.Lock()
         self._reported_mode: int | None = None
         self._status_event = asyncio.Event()
+        self._unconfirmed: dict[str, int | bytes] = {}
+        self._confirmed_event = asyncio.Event()
+        self._write_serial = 0
         self._polling = polling
         self._last_traffic = 0.0
         self._last_full_read = 0.0
@@ -509,6 +549,15 @@ class MaxspectClient:
             self._reported_mode = reported_mode
             self._mode_event.set()
             self._status_event.set()
+        reports = dict(self.last_report_attrs)
+        if reported_mode is not None:
+            reports["Mode"] = reported_mode
+        self._unconfirmed = {
+            name: sent for name, sent in self._unconfirmed.items()
+            if name not in reports or not _report_confirms(name, sent, reports[name])
+        }
+        if not self._unconfirmed:
+            self._confirmed_event.set()
         self._last_traffic = time.monotonic()
         self._state_event.set()
         if self._update_callback:
@@ -518,7 +567,7 @@ class MaxspectClient:
         """Validate and merge named attributes, preserving existing valid values."""
         accepted = dict(attrs)
         state = self._state
-        for name, low, high in (("Mode", 0, 5), ("Time_Feed", 5, 120), ("Wash", 0, 255)):
+        for name, low, high in (("Mode", 0, 5), ("Time_Feed", 5, 120), ("Wash", 0, 100)):
             if name not in accepted:
                 continue
             value = accepted[name]
@@ -582,6 +631,9 @@ class MaxspectClient:
             if not state._model_initialized and dp not in state._initialized_models:
                 setattr(state, field_name, value)
                 state._initialized_models.add(dp)
+            elif self._unconfirmed.get(name) == value:
+                # Home Assistant wrote this model itself and the pump now reports it.
+                setattr(state, field_name, value)
             elif value != cached:
                 _LOGGER.warning(
                     "Device %s reported model DP %d=%d, which differs from cached %d; keeping cached model",
@@ -659,6 +711,62 @@ class MaxspectClient:
                         return
         except TimeoutError as err:
             raise MaxspectConnectionError("Device did not confirm the requested mode") from err
+
+    async def async_write_attrs(self, values: dict[str, int | bytes]) -> None:
+        """Write all values in one frame, then wait until the pump reports them.
+
+        Factory_Settings and Time only have to be sent. Raises ValueError for a value
+        the pump must never get, MaxspectConnectionError when it was not confirmed.
+        """
+        payload = _write_payload(values)
+        async with self._mode_lock:
+            try:
+                await self._async_write_attrs(values, payload)
+            except OSError as err:
+                raise MaxspectConnectionError(f"Connection to the pump was lost: {err}") from err
+            finally:
+                self._unconfirmed = {}
+
+    async def _async_write_attrs(self, values: dict[str, int | bytes], payload: bytes) -> None:
+        if not self.connected:
+            await self.async_connect()
+        assert self._writer is not None
+        mode_before = self._reported_mode
+        confirmable = {name: value for name, value in values.items() if name not in _NOT_CONFIRMED}
+        self._unconfirmed = confirmable
+        self._confirmed_event.clear()
+        self._writer.write(_build_frame(CMD_DATA_SEND, payload=payload))
+        await self._writer.drain()
+        _LOGGER.debug("Sent %s to %s", ", ".join(values), self._host)
+        if not confirmable or await self._async_confirmed():
+            return
+
+        if self._reported_mode != mode_before and self._reported_mode in (MODE_FEED, MODE_OFF):
+            raise MaxspectConnectionError(
+                "The pump was turned off or started feeding before it confirmed the change"
+            )
+        # The app's own form: command 0x0093 with a serial number.
+        self._write_serial += 1
+        serial = struct.pack(">I", self._write_serial)
+        self._writer.write(_build_frame(0x0093, payload=serial + _write_payload(confirmable)))
+        await self._writer.drain()
+        if not await self._async_confirmed():
+            raise MaxspectConnectionError(
+                f"The pump did not confirm the change of {', '.join(self._unconfirmed)}"
+            )
+
+    async def _async_confirmed(self) -> bool:
+        """Wait for the reports of a write; ask for a full status if they do not come."""
+        for attempt, wait in enumerate(_CONFIRM_WAITS):
+            with suppress(TimeoutError):
+                return await asyncio.wait_for(self._confirmed_event.wait(), wait)
+            if not self.connected:
+                raise MaxspectConnectionError(
+                    "Connection to the pump was lost before it confirmed the change"
+                )
+            if attempt == 0:
+                await self.async_request_full_status()
+        return False
 
     async def async_turn_on(self) -> None:
         """Turn the pump on by restoring the last active mode."""
