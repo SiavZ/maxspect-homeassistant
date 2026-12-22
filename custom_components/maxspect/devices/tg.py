@@ -88,17 +88,23 @@ def _set_run_mode(attrs: Attrs, option: str) -> Changes:
         _need_normal(attrs)
     if mode == _WATER_CHANGE:
         _need_normal(attrs)
-    until = 0
     if mode == _FEEDING:
-        if not (duration := _need_blob(attrs, "Manual_Feed")[1]):
+        duration = _need_blob(attrs, "Manual_Feed")[1]
+        if not 1 <= duration <= 72:
             refuse("Set the feeding duration first.")
         until = dt_util.utcnow().timestamp() + duration * 300
-    return {"Mode_Run": mode, "_feeding_until": until}
+        # The end is stored first, so that it is known also when the cloud's answer to the start gets lost.
+        return [{"_feeding_until": until, "_countdown_before": _countdown(attrs)}, {"Mode_Run": mode}]
+    return {"Mode_Run": mode, "_feeding_until": 0}
+
+
+def _countdown(attrs: Attrs) -> str:
+    return (attrs.get("Countdown_Feed") or b"").hex()
 
 
 def _feeding_is_over(attrs: Attrs) -> bool:
-    """The time of a feeding started here has passed."""
-    return 0 < attrs.get("_feeding_until", 0) <= dt_util.utcnow().timestamp()
+    """The time of a feeding started here has passed, with room for one more answer about the time left."""
+    return 0 < attrs.get("_feeding_until", 0) <= dt_util.utcnow().timestamp() - 45
 
 
 def _remember(attrs: Attrs) -> dict[str, Any]:
@@ -110,9 +116,10 @@ def _remember(attrs: Attrs) -> dict[str, Any]:
 
 def _poll(attrs: Attrs) -> dict[str, Any] | None:
     if attrs.get("Mode_Run") == _FEEDING and _feeding_is_over(attrs):
-        # The app, not the tank, ends a feeding. Much time left: somebody started a new one on the phone.
+        # The app, not the tank, ends a feeding. Much time left: somebody started a new one on the phone,
+        # unless the tank never answered and this is still the value from before.
         left = _seconds("Countdown_Feed", _FEEDING)(attrs)
-        if left is None or left <= 90:
+        if left is None or left <= 90 or _countdown(attrs) == attrs.get("_countdown_before"):
             return {"Mode_Run": _NORMAL}
     return {
         _FEEDING: {"Countdown_Feed": _ASK_TIME},

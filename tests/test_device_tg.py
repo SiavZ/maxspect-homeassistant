@@ -153,6 +153,7 @@ def test_every_write_is_gated_or_free() -> None:
         ("run_mode", {"Manual_Feed": None}, "Feeding"),
         ("run_mode", {"Manual_Feed": bytes(21)}, "Feeding"),
         ("feeding_duration", {"Manual_Feed": None}, "5 min"),
+        ("run_mode", {"Manual_Feed": bytes([20, 73]) + FEED[2:]}, "Feeding"),  # the app has 6 hours at most
         ("main_pump", {"Level_Main_Pump": None}, True),
         ("main_pump", {"Level_Main_Pump": bytes([0, 0])}, True),
         ("main_pump", {"Level_Main_Pump": bytes([1, 11])}, True),
@@ -278,16 +279,22 @@ def at(monkeypatch):
 
 def test_feeding_ends(at) -> None:
     """The app, not the tank, ends a feeding: SetFeedTimeDialog.java:187-203."""
-    sent = find("run_mode").write(NORMAL, "Feeding")  # NG:475-478
-    assert sent == {"Mode_Run": 3, "_feeding_until": datetime(2026, 12, 22, 12, 15, tzinfo=UTC).timestamp()}
-    assert json.loads(json.dumps(sent)) == sent  # it is stored
-    feeding = NORMAL | sent
+    before = bytes([0, 0, 5, 0])
+    # The end is stored before the start is sent: the answer to the start can get lost.
+    end, start = find("run_mode").write(NORMAL | {"Countdown_Feed": before}, "Feeding")  # NG:475-478
+    assert start == {"Mode_Run": 3}
+    assert end == {
+        "_feeding_until": datetime(2026, 12, 22, 12, 15, tzinfo=UTC).timestamp(), "_countdown_before": "00000500",
+    }
+    assert json.loads(json.dumps(end)) == end
+    feeding = NORMAL | end | start
     ask = {"Countdown_Feed": ASK}
-    at(15 * 60 - 1)
+    # 45 seconds later than the tank: a longer feeding just started on the phone has then been reported.
+    at(15 * 60 + 44)
     assert PRODUCT.poll(feeding) == PRODUCT.poll(feeding | {"Countdown_Feed": bytes(4)}) == ask
-    at(15 * 60)
+    at(15 * 60 + 45)
     # At every poll, until the tank reports another mode
-    for left in (None, ASK, bytes(4), bytes([0, 0, 1, 30])):
+    for left in (None, ASK, bytes(4), bytes([0, 0, 1, 30]), before):
         assert PRODUCT.poll(feeding | {"Countdown_Feed": left}) == {"Mode_Run": 0}
     # Somebody started a longer one on the phone in between
     for left in (bytes([0, 0, 1, 31]), bytes([0, 5, 59, 0])):
@@ -304,10 +311,11 @@ def test_feeding_started_on_the_phone_is_left_alone(at) -> None:
 
 
 def test_end_of_feeding_is_forgotten_after_it_passed(at) -> None:
-    feeding = NORMAL | find("run_mode").write(NORMAL, "Feeding")
+    end, start = find("run_mode").write(NORMAL, "Feeding")
+    feeding = NORMAL | end | start
     # Not before: the cloud can still report the mode from before our own write
     assert all(PRODUCT.remember(feeding | {"Mode_Run": mode}) == {} for mode in (None, 0, 1, 2, 3))
-    at(15 * 60)
+    at(15 * 60 + 45)
     assert PRODUCT.remember(feeding) == PRODUCT.remember(feeding | {"Mode_Run": None}) == {}
     for mode in (0, 1, 2):
         assert PRODUCT.remember(feeding | {"Mode_Run": mode}) == {"_feeding_until": 0}
