@@ -131,7 +131,10 @@ class Product:
     clock: Callable[[datetime], dict[str, Any]] | None = None
     # Values to keep across restarts, for example the last light mode. Keys start with "_".
     remember: Callable[[Attrs], dict[str, Any]] = lambda attrs: {}
-    # Asked after each poll: a request the device needs before it reports something.
+    # Names whose value is a press, not a setting: sent, but neither held nor shown.
+    momentary: frozenset[str] = frozenset()
+    # Asked after each poll: a request the device needs before it reports something. attrs["_held"] names the
+    # values that were sent a moment ago and not reported yet.
     poll: Callable[[Attrs], dict[str, Any] | None] = lambda attrs: None
     # Asked after each accepted write: (seconds, function that builds the later write, or None to skip).
     follow_up: Callable[

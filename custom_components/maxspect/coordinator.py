@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from datetime import datetime, timedelta
 import logging
 import asyncio
 import time
+from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PORT
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers import device_registry as dr
 from homeassistant.util import dt as dt_util
@@ -25,7 +30,7 @@ from .api import (
     _mode_from_report,
     _mode_matches_request,
 )
-from .cloud import GizwitsCloudClient, GizwitsCloudError
+from .cloud import GizwitsCloudAuthError, GizwitsCloudClient, GizwitsCloudError
 from .const import (
     CONF_CLOUD_DID,
     CONF_CLOUD_PASSWORD,
@@ -46,6 +51,9 @@ from .const import (
     MODE_NAMES,
     PRODUCT_KEY_TO_DEVICE_TYPE,
 )
+from .devices import PRODUCTS
+from .devices.base import Attrs, Changes, Product, refuse
+from .devices.values import SECRET_NAMES, decode, decode_value, encode
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -54,6 +62,18 @@ _LOGGER = logging.getLogger(__name__)
 # compact-telemetry pushes arriving in that window would otherwise flip
 # is_on back to the pre-write value.
 _WRITE_COOLDOWN = 8.0
+
+# Seconds a sent value wins over a poll that still says something else.
+_HOLD = 20.0
+
+_CLOCK_INTERVAL = timedelta(days=1)
+_CLOCK_RETRY = timedelta(hours=1)
+
+_NO_PRODUCT = Product(
+    entities=(),
+    is_on=lambda attrs: None,
+    power=lambda attrs, on: refuse("Power control is not supported for this device."),
+)
 
 
 class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
@@ -69,8 +89,22 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             update_interval=timedelta(seconds=DEFAULT_SCAN_INTERVAL),
             config_entry=entry,
         )
+        product_key = entry.data.get(CONF_CLOUD_PRODUCT_KEY)
+        if product_key and product_key not in PRODUCT_KEY_TO_DEVICE_TYPE:
+            _LOGGER.warning("Unknown product key %s: treating the device as a Gyre pump", product_key)
+        self.product = PRODUCTS.get(self.device_type, _NO_PRODUCT)
+        # What the product modules work with: reported values, sent values, keys that start with "_".
+        self.attrs: dict[str, Any] = {}
+        self.online = True
+        self._held: dict[str, tuple[Any, float]] = {}
+        self._memory: dict[str, Any] = {}
+        self._cancel_follow_up: CALLBACK_TYPE | None = None
+        self._clock_due: datetime | None = None
+        self._clock_offset: timedelta | None = None
+
+        # Only the Gyre ever connects; for the others this holds the state.
         self.client = MaxspectClient(
-            host=entry.data[CONF_HOST],
+            host=entry.data.get(CONF_HOST, ""),
             port=entry.data.get(CONF_PORT, DEFAULT_PORT),
             polling=self.device_type == DEVICE_TYPE_GYRE,
         )
@@ -81,10 +115,12 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         self.refresh_status = "Saved values; awaiting device report"
         self._program_refresh_lock = asyncio.Lock()
         self._control_lock = asyncio.Lock()
+        self._writes = 0
         self._local_pending_mode: int | None = None
         self._program_generation = 0
         self._cloud_ready = False
         self._cloud_login_lock = asyncio.Lock()
+        self._login_error: GizwitsCloudAuthError | None = None
 
         for dp_id, field_name in ((20, "model_a"), (21, "model_b")):
             model = entry.options.get(field_name, -1)
@@ -118,14 +154,8 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         return PRODUCT_KEY_TO_DEVICE_TYPE.get(pk, DEVICE_TYPE_GYRE)
 
     def _on_device_push(self) -> None:
-        if self.device_type != DEVICE_TYPE_GYRE:
-            # LAN telemetry parsing is Gyre-specific; non-Gyre state comes
-            # from cloud seeding only — ignore raw LAN pushes.
-            _LOGGER.debug(
-                "Ignoring LAN push for non-Gyre device type=%s", self.device_type
-            )
-            return
         self._remember_settings(self.client.last_report_attrs)
+        self._end_holds(self.client.last_report_attrs)
         reported_mode = _mode_from_report(self.client.last_report_attrs)
         if (
             self._local_pending_mode is not None and reported_mode is not None
@@ -171,9 +201,17 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
     async def _ensure_cloud_ready(self) -> None:
         if self.cloud is None:
             raise GizwitsCloudError("Cloud credentials not configured")
+        seen = self._login_error
         async with self._cloud_login_lock:
+            # Calls that waited here get the refusal too, so that a wrong password is sent only once.
+            if self._login_error is not seen:
+                raise self._login_error
             if not self._cloud_ready:
-                await self.async_cloud_login()
+                try:
+                    await self.async_cloud_login()
+                except GizwitsCloudAuthError as err:
+                    self._login_error = err
+                    raise
 
     async def async_set_mode(self, mode: int) -> None:
         """Use confirmed LAN control when selected, with cloud fallback."""
@@ -202,12 +240,13 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         if self.cloud is None:
             _LOGGER.error("Cloud control unavailable: credentials not configured")
             raise GizwitsCloudError("Cloud credentials not configured")
-        await self._ensure_cloud_ready()
-        try:
-            await self.cloud.async_set_mode(mode, did=self._cloud_did)
-        except GizwitsCloudError as err:
-            _LOGGER.error("Cloud control failed: %s", err)
-            raise
+        with self._reauth_on_wrong_login():
+            await self._ensure_cloud_ready()
+            try:
+                await self.cloud.async_set_mode(mode, did=self._cloud_did)
+            except GizwitsCloudError as err:
+                _LOGGER.error("Cloud control failed: %s", err)
+                raise
 
         # Suppress stale LAN pushes until the device confirms the new mode.
         self._pending_mode = mode
@@ -220,22 +259,201 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         state.generic_attrs["Mode"] = mode
         self.async_set_updated_data(state)
 
+    # -- Described entities and actions ---------------------------------
+
+    def _raw_attrs(self) -> Mapping[str, Any]:
+        """The values, as the cloud or the pump writes them, that `attrs` is made from."""
+        return self.client.state.generic_attrs
+
+    @callback
+    def async_update_listeners(self) -> None:
+        self._rebuild_attrs()
+        super().async_update_listeners()
+
+    def _rebuild_attrs(self) -> None:
+        self._end_holds({})
+        self.attrs = {
+            **decode(self.product, self._raw_attrs()),
+            **{name: value for name, (value, _) in self._held.items()},
+            **self._memory,
+            "_edition": self.config_entry.options.get("edition", "regular"),
+            "_held": list(self._held),
+        }
+        self._remember(self.product.remember(self.attrs))
+
+    def _remember(self, values: Mapping[str, Any]) -> None:
+        """Keep "_" keys, also across restarts."""
+        self.attrs.update(values)
+        if any(name not in self._memory or self._memory[name] != value for name, value in values.items()):
+            self._memory.update(values)
+            self._save_soon()
+
+    def _end_holds(self, reported: Mapping[str, Any]) -> None:
+        """A hold ends after some seconds, or with a report that agrees with the sent value."""
+        now = time.monotonic()
+        self._held = {
+            name: (value, until) for name, (value, until) in self._held.items()
+            if until > now and (name not in reported or decode_value(self.product, name, reported[name]) != value)
+        }
+
+    async def async_write(self, build: Callable[[Attrs], Changes | None]) -> None:
+        """Send what `build` makes of the newest known values, one write at a time."""
+        sent: dict[str, Any] = {}
+        async with self._control_lock:
+            # Waited here while the entry was unloaded: what this write remembers would be lost.
+            if self._shutdown_requested:
+                raise HomeAssistantError("The integration was just reloaded. Try again.")
+            self._rebuild_attrs()
+            changes = build(self.attrs)
+            if changes is None:
+                return
+            calls = changes if isinstance(changes, list) else [changes]
+            wires = [encode(self.product, call) for call in calls]
+            try:
+                for call, wire in zip(calls, wires):
+                    if wire:
+                        with self._reauth_on_wrong_login():
+                            await self._async_send(wire)
+                        self._hold(wire)
+                    self._remember({name: value for name, value in call.items() if name.startswith("_")})
+                    sent.update(call)
+            finally:
+                self._writes += 1
+                if sent:
+                    self.async_update_listeners()
+                    self._plan_follow_up(sent)
+
+    async def _async_send(self, wire: dict[str, Any]) -> None:
+        if self.device_type == DEVICE_TYPE_GYRE:
+            await self._async_send_gyre(decode(self.product, wire))
+            return
+        await self._ensure_cloud_ready()
+        await self.cloud.async_set_attrs(wire, did=self._cloud_did)
+
+    async def _async_send_gyre(self, changes: dict[str, Any]) -> None:
+        """Send checked values (blobs at full length) to the pump. Called under the control lock."""
+        raise HomeAssistantError("Changing this setting of the pump is not supported yet.")
+
+    def _hold(self, wire: dict[str, Any]) -> None:
+        wire = {name: value for name, value in wire.items() if name not in self.product.momentary}
+        until = time.monotonic() + _HOLD
+        self._held.update({name: (value, until) for name, value in decode(self.product, wire).items()})
+        # The pump's own values change only when it reports them.
+        if self.device_type != DEVICE_TYPE_GYRE:
+            self.client.state.generic_attrs.update(wire)
+
+    def _plan_follow_up(self, sent: dict[str, Any]) -> None:
+        if self._shutdown_requested or (later := self.product.follow_up(self.attrs, sent)) is None:
+            return
+        seconds, build = later
+
+        async def _run() -> None:
+            try:
+                await self.async_write(build)
+            except (GizwitsCloudError, HomeAssistantError) as err:
+                _LOGGER.warning("The later write that ends an earlier one failed: %s", err)
+
+        @callback
+        def _start(_now: datetime) -> None:
+            self._cancel_follow_up = None
+            # A background task of the entry is cancelled when the entry unloads.
+            self.config_entry.async_create_background_task(self.hass, _run(), "maxspect_follow_up")
+
+        if self._cancel_follow_up:
+            self._cancel_follow_up()
+        self._cancel_follow_up = async_call_later(self.hass, seconds, _start)
+
+    @contextmanager
+    def _reauth_on_wrong_login(self) -> Iterator[None]:
+        try:
+            yield
+        except GizwitsCloudAuthError:
+            self.config_entry.async_start_reauth(self.hass)
+            raise
+
+    # -- Cloud polling of everything but the pump ------------------------
+
+    async def _async_poll_cloud(self) -> None:
+        try:
+            await self._ensure_cloud_ready()
+            try:
+                self.online = await self.cloud.async_is_online(did=self._cloud_did) is not False
+            except GizwitsCloudAuthError:
+                raise
+            except GizwitsCloudError as err:
+                self.online = True  # not known counts as online
+                _LOGGER.debug("Online state not received: %s", err)
+            if not self.online:
+                self._clock_due = None
+            # Read last, so that the request below acts on new values.
+            writes = self._writes
+            reported = await self._async_cloud_attrs()
+        except GizwitsCloudAuthError as err:
+            raise ConfigEntryAuthFailed(str(err)) from err
+        except GizwitsCloudError as err:
+            raise UpdateFailed(str(err)) from err
+        if not reported:
+            raise UpdateFailed("The cloud has no values of this device yet")
+        self._end_holds(reported)
+        # A late report of the old value must not come back when the hold ends.
+        self.client.state.generic_attrs.update(
+            {name: value for name, value in reported.items() if name not in self._held}
+        )
+        self._rebuild_attrs()
+
+        if not self.online:
+            return
+        try:
+            await self._async_sync_clock()
+            # After a write that ended since the read, also one whose answer got lost, the next poll decides.
+            await self._async_request(lambda attrs: self.product.poll(attrs) if self._writes == writes else None)
+        except (GizwitsCloudError, HomeAssistantError) as err:
+            _LOGGER.warning("Request to the device failed: %s", err)
+
+    async def _async_cloud_attrs(self) -> dict[str, Any]:
+        await self._ensure_cloud_ready()
+        data = await self.cloud.async_get_device_status(did=self._cloud_did)
+        return {
+            name: value for name, value in (data.get("attr") or {}).items() if name not in SECRET_NAMES
+        }
+
+    async def _async_request(self, build: Callable[[Attrs], dict[str, Any] | None]) -> None:
+        """Send what `build` makes of the newest known values. It is neither held nor shown."""
+        async with self._control_lock:
+            self._rebuild_attrs()
+            if changes := build(self.attrs):
+                if wire := encode(self.product, changes):
+                    await self._async_send(wire)
+                self._remember({name: value for name, value in changes.items() if name.startswith("_")})
+
+    async def _async_sync_clock(self) -> None:
+        if self.product.clock is None or not self.config_entry.options.get("clock_sync", True):
+            return
+        now = dt_util.now()
+        if self._clock_due and now < self._clock_due and now.utcoffset() == self._clock_offset:
+            return
+        self._clock_offset = now.utcoffset()
+        self._clock_due = now + _CLOCK_RETRY
+        await self._async_request(lambda attrs: self.product.clock(dt_util.now()))
+        self._clock_due = now + _CLOCK_INTERVAL
+
+    # -- Gyre status -----------------------------------------------------
+
     async def async_seed_from_cloud(self, *, fallback: bool = False) -> None:
-        """Fetch latest device data from the cloud and seed state."""
+        """Fetch the latest pump data from the cloud and seed state."""
         if self.cloud is None:
             if fallback:
                 raise GizwitsCloudError("Cloud fallback is not configured")
             return
         try:
-            await self._ensure_cloud_ready()
-            data = await self.cloud.async_get_device_status(did=self._cloud_did)
+            with self._reauth_on_wrong_login():
+                attrs = await self._async_cloud_attrs()
         except GizwitsCloudError as err:
             _LOGGER.warning("Cloud status fetch failed: %s", err)
             if fallback:
                 raise
             return
 
-        attrs = data.get("attr", {})
         if not attrs:
             _LOGGER.debug(
                 "Cloud status for did=%s returned no new attributes",
@@ -246,38 +464,20 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             return
 
         state = self.client.state
-        if self.device_type == DEVICE_TYPE_GYRE:
-            attrs = self.client.apply_attributes({
-                key: value for key, value in attrs.items()
-                if fallback or key not in self.client.received_attribute_names
-            })
-            self._remember_settings(attrs, fresh=False)
-            if fallback and _mode_from_report(attrs) is None:
-                raise GizwitsCloudError("Cloud fallback did not return a valid operating mode")
-            _LOGGER.debug("Seeded Gyre state from cloud: mode=%d is_on=%s", state.mode, state.is_on)
-        else:
-            # Non-Gyre devices: store all cloud attrs and derive is_on/mode
-            ctrl = DEVICE_CONTROL.get(self.device_type, {})
-            mode_attr = ctrl.get("attr", "Mode")
-            off_val = ctrl.get("off", 1)
-            _LOGGER.debug(
-                "Cloud seed for %s (did=%s): received %d attrs: %s",
-                self.device_type, self._cloud_did, len(attrs), attrs,
-            )
-            state.generic_attrs.update(attrs)
-            val = attrs.get(mode_attr)
-            if val is not None:
-                state.is_on = int(val) != off_val
-                state.mode = int(val)
-            _LOGGER.debug(
-                "Seeded %s state from cloud: %s=%s is_on=%s generic_attrs keys=%s",
-                self.device_type, mode_attr, val, state.is_on,
-                list(state.generic_attrs.keys()),
-            )
-
+        attrs = self.client.apply_attributes({
+            key: value for key, value in attrs.items()
+            if fallback or key not in self.client.received_attribute_names
+        })
+        self._remember_settings(attrs, fresh=False)
+        self._end_holds(attrs)
+        if fallback and _mode_from_report(attrs) is None:
+            raise GizwitsCloudError("Cloud fallback did not return a valid operating mode")
+        _LOGGER.debug("Seeded Gyre state from cloud: mode=%d is_on=%s", state.mode, state.is_on)
         self.async_set_updated_data(state)
 
     async def async_initialize(self) -> MaxspectDeviceState:
+        if self.device_type != DEVICE_TYPE_GYRE:
+            return await self._async_update_data()
         try:
             await self.client.async_connect()
         except MaxspectConnectionError as err:
@@ -289,6 +489,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         try:
             await self.async_seed_from_cloud(fallback=True)
         except GizwitsCloudError as err:
+            # Not ConfigEntryAuthFailed: that would also stop the attempts to reach the pump over the LAN.
             raise UpdateFailed(f"LAN and cloud status unavailable: {reason}; {err}") from err
         return self.client.state
 
@@ -297,11 +498,20 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         saved = await self._program_store.async_load() or {}
         self.saved_settings = saved.get("settings", {})
         self.settings_received = saved.get("received", {})
+        self._memory = saved.get("memory", {})
         self.client.apply_attributes(self.saved_settings)
 
+    def _stored(self) -> dict[str, Any]:
+        return {
+            "settings": self.saved_settings, "received": self.settings_received, "memory": self._memory,
+        }
+
+    def _save_soon(self) -> None:
+        # After a reload the file belongs to the next coordinator.
+        if not self._shutdown_requested:
+            self._program_store.async_delay_save(self._stored, 2)
+
     def _remember_settings(self, attrs: dict, *, fresh: bool = True) -> None:
-        if self.device_type != DEVICE_TYPE_GYRE:
-            return
         changed = False
         for key in ("Manual", "Auto", "Time_Feed", "Model_A", "Model_B", "Version_Firmware", "Serial_Number", "Wash"):
             if key not in attrs:
@@ -315,7 +525,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             if key in ranges and (
                 type(value) is not int or not ranges[key][0] <= value <= ranges[key][1]
             ):
-                _LOGGER.warning("Not saving invalid %s=%r", key, value)
+                _LOGGER.warning("Not saving invalid %s", key)
                 continue
             if key == "Serial_Number":
                 serial = decode_serial_number(value)
@@ -334,9 +544,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                     self._program_generation += 1
             changed = True
         if changed:
-            self._program_store.async_delay_save(
-                lambda: {"settings": self.saved_settings, "received": self.settings_received}, 2,
-            )
+            self._save_soon()
 
     def current_program_entry(self) -> dict | None:
         state = self.client.state
@@ -378,46 +586,14 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             self.async_set_updated_data(self.client.state)
 
     async def async_set_power(self, on: bool) -> None:
-        """Turn the device on or off, routing to the correct cloud command."""
-        if self.cloud is None and not (
-            self.device_type == DEVICE_TYPE_GYRE
-            and self.config_entry.options.get("local_control", DEFAULT_LOCAL_CONTROL)
-        ):
-            raise GizwitsCloudError("Cloud credentials not configured")
-
-        ctrl = DEVICE_CONTROL.get(self.device_type)
-        if ctrl is None:
-            _LOGGER.error(
-                "Power control not supported for unknown device_type=%s did=%s",
-                self.device_type,
-                self._cloud_did,
-            )
-            raise GizwitsCloudError(
-                f"Power control not supported for device type: {self.device_type}"
-            )
-        val = ctrl["on"] if on else ctrl["off"]
-
-        _LOGGER.debug(
-            "async_set_power: device_type=%s on=%s → attr=%s value=%s did=%s",
-            self.device_type, on, ctrl["attr"], val, self._cloud_did,
-        )
-
-        if self.device_type == DEVICE_TYPE_GYRE:
-            # Gyre uses the cooldown + optimistic LAN path
-            await self.async_set_mode(val)
+        """Turn the device on or off."""
+        if self.device_type != DEVICE_TYPE_GYRE:
+            await self.async_write(lambda attrs: self.product.power(attrs, on))
             return
-
-        try:
-            await self.cloud.async_set_attr(ctrl["attr"], val, did=self._cloud_did)
-        except GizwitsCloudError as err:
-            _LOGGER.error("Cloud control failed: %s", err)
-            raise
-
-        state = self.client.state
-        state.is_on = on
-        state.mode = val
-        state.generic_attrs[ctrl["attr"]] = val
-        self.async_set_updated_data(state)
+        if self.cloud is None and not self.config_entry.options.get("local_control", DEFAULT_LOCAL_CONTROL):
+            raise GizwitsCloudError("Cloud credentials not configured")
+        # The pump uses the cooldown and the optimistic LAN path.
+        await self.async_set_mode(DEVICE_CONTROL[DEVICE_TYPE_GYRE]["on" if on else "off"])
 
     async def _async_update_data(self) -> MaxspectDeviceState:
         if self.device_type == DEVICE_TYPE_GYRE:
@@ -430,12 +606,17 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                     _LOGGER.warning("LAN unavailable during command cooldown: %s", err)
                     return self.client.state
                 return await self._async_cloud_fallback(err)
-        await self.async_seed_from_cloud(fallback=True)
+        await self._async_poll_cloud()
         return self.client.state
 
     async def async_shutdown(self) -> None:
-        await self._program_store.async_save({"settings": self.saved_settings, "received": self.settings_received})
         await super().async_shutdown()
-        await self.client.async_disconnect()
-        if self.cloud is not None:
-            await self.cloud.async_close()
+        if self._cancel_follow_up:
+            self._cancel_follow_up()
+            self._cancel_follow_up = None
+        try:
+            await self._program_store.async_save(self._stored())
+        finally:
+            await self.client.async_disconnect()
+            if self.cloud is not None:
+                await self.cloud.async_close()
