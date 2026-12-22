@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta
 import logging
 import asyncio
@@ -27,8 +27,10 @@ from .api import (
     MaxspectClient,
     MaxspectConnectionError,
     MaxspectDeviceState,
+    MaxspectWriteStopped,
     _mode_from_report,
     _mode_matches_request,
+    protection,
 )
 from .cloud import GizwitsCloudAuthError, GizwitsCloudClient, GizwitsCloudError
 from .const import (
@@ -54,6 +56,7 @@ from .const import (
 )
 from .devices import PRODUCTS
 from .devices.base import Attrs, Changes, Product, refuse
+from .devices.gyre import RUN_MODES, set_mode
 from .devices.values import SECRET_NAMES, decode, decode_value, encode
 
 _LOGGER = logging.getLogger(__name__)
@@ -218,51 +221,18 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                     raise
 
     async def async_set_mode(self, mode: int) -> None:
-        """Use confirmed LAN control when selected, with cloud fallback."""
+        """Change the mode of the pump. Power off ends the write that runs and those that wait."""
         if type(mode) is not int or mode not in MODE_NAMES:
             _LOGGER.error("Unsupported Gyre mode: %r", mode)
             raise ValueError("Unsupported Gyre mode")
-        async with self._control_lock:
-            await self._async_set_mode(mode)
+        with self.client.power_off() if mode == MODE_OFF else nullcontext():
+            await self.async_write(lambda attrs: set_mode(attrs, mode))
 
-    async def _async_set_mode(self, mode: int) -> None:
-        if self.device_type == DEVICE_TYPE_GYRE and self.config_entry.options.get(
-            "local_control", DEFAULT_LOCAL_CONTROL
-        ):
-            self._local_pending_mode = mode
-            try:
-                await self.client.async_set_mode(mode)
-            except (MaxspectConnectionError, OSError) as err:
-                _LOGGER.warning("LAN control failed; trying cloud: %s", err)
-            else:
-                self._pending_mode = self.client.state.mode
-                self._write_lock_until = 0.0
-                self.async_set_updated_data(self.client.state)
-                return
-            finally:
-                self._local_pending_mode = None
-        if self.cloud is None:
-            _LOGGER.error("Cloud control unavailable: credentials not configured")
-            raise GizwitsCloudError("Cloud credentials not configured")
-        with self._reauth_on_wrong_login():
-            await self._ensure_cloud_ready()
-            try:
-                await self.cloud.async_set_mode(mode, did=self._cloud_did)
-            except GizwitsCloudError as err:
-                _LOGGER.error("Cloud control failed: %s", err)
-                raise
-
-        # Suppress stale LAN pushes until the device confirms the new mode.
-        self._pending_mode = mode
-        self._write_lock_until = time.monotonic() + _WRITE_COOLDOWN
-
-        # Optimistic state update so the UI reflects the change immediately.
+    @property
+    def _pump_mode(self) -> int | None:
+        """The mode the pump reported last, or the one that was sent through the cloud after that."""
         state = self.client.state
-        state.mode = mode
-        state.is_on = mode != MODE_OFF
-        state.generic_attrs["Mode"] = mode
-        self._unreported.add("Mode")
-        self.async_set_updated_data(state)
+        return state.mode if state.mode in (MODE_FEED, MODE_OFF) else state.generic_attrs.get("Mode")
 
     # -- Described entities and actions ---------------------------------
 
@@ -317,7 +287,8 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             if self._shutdown_requested:
                 raise HomeAssistantError("The integration was just reloaded. Try again.")
             self._rebuild_attrs()
-            changes = build(self.attrs)
+            before = self.attrs
+            changes = build(before)
             if changes is None:
                 return
             calls = changes if isinstance(changes, list) else [changes]
@@ -326,26 +297,113 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                 for call, wire in zip(calls, wires):
                     if wire:
                         with self._reauth_on_wrong_login():
-                            await self._async_send(wire)
-                        self._hold(wire)
+                            confirmed = await self._async_send(wire)
+                        if not confirmed:
+                            self._hold(wire)
                     self._remember({name: value for name, value in call.items() if name.startswith("_")})
                     sent.update(call)
+                self._keep_model_choice(before, sent)
+            except (GizwitsCloudError, HomeAssistantError) as err:
+                if text := await self._async_restore_run_mode(before.get("Mode"), sent):
+                    raise HomeAssistantError(f"{str(err).rstrip('.')}.{text}") from err
+                raise
             finally:
                 self._writes += 1
                 if sent:
                     self.async_update_listeners()
                     self._plan_follow_up(sent)
 
-    async def _async_send(self, wire: dict[str, Any]) -> None:
+    async def _async_send(self, wire: dict[str, Any]) -> bool:
+        """Called under the control lock. True when the device already confirmed the values."""
         if self.device_type == DEVICE_TYPE_GYRE:
-            await self._async_send_gyre(decode(self.product, wire))
-            return
+            return await self._async_send_gyre(wire)
         await self._ensure_cloud_ready()
         await self.cloud.async_set_attrs(wire, did=self._cloud_did)
+        return False
 
-    async def _async_send_gyre(self, changes: dict[str, Any]) -> None:
-        """Send checked values (blobs at full length) to the pump. Called under the control lock."""
-        raise HomeAssistantError("Changing this setting of the pump is not supported yet.")
+    async def _async_send_gyre(self, wire: dict[str, Any]) -> bool:
+        """Send over the LAN when that is selected, else or after that through the cloud.
+
+        True when the pump confirmed the values.
+        """
+        changes = decode(self.product, wire)
+        mode = changes.get("Mode")
+        only_mode = len(changes) == 1 and mode is not None
+        if self.config_entry.options.get("local_control", DEFAULT_LOCAL_CONTROL):
+            self._local_pending_mode = mode
+            try:
+                if only_mode:
+                    await self.client.async_set_mode(mode)
+                else:
+                    await self.client.async_write_attrs(changes)
+            except MaxspectWriteStopped as err:
+                raise HomeAssistantError(str(err)) from err
+            except (MaxspectConnectionError, OSError) as err:
+                _LOGGER.warning("LAN control failed; trying cloud: %s", err)
+            else:
+                if mode is not None:
+                    self._pending_mode = self.client.state.mode
+                    self._write_lock_until = 0.0
+                for name in changes:
+                    self._held.pop(name, None)
+                self.async_set_updated_data(self.client.state)
+                return True
+            finally:
+                self._local_pending_mode = None
+        if self.cloud is None:
+            _LOGGER.error("Cloud control unavailable: credentials not configured")
+            raise GizwitsCloudError("Cloud credentials not configured")
+        await self._ensure_cloud_ready()
+        if self.client.turning_off and changes != {"Mode": MODE_OFF}:
+            raise HomeAssistantError("The pump is being turned off.")
+        if text := protection(self._pump_mode, changes):
+            raise HomeAssistantError(text)
+        try:
+            if only_mode:
+                await self.cloud.async_set_mode(mode, did=self._cloud_did)
+            else:
+                await self.cloud.async_set_attrs(wire, did=self._cloud_did)
+        except GizwitsCloudError as err:
+            _LOGGER.error("Cloud control failed: %s", err)
+            raise
+        self._unreported.update(changes)
+        self.client.expect_models(changes)
+        state = self.client.state
+        if mode is not None:
+            # Suppress stale LAN pushes until the device confirms the new mode.
+            self._pending_mode = mode
+            self._write_lock_until = time.monotonic() + _WRITE_COOLDOWN
+            # Optimistic state update so the UI reflects the change immediately.
+            state.mode = mode
+            state.is_on = mode != MODE_OFF
+            state.generic_attrs["Mode"] = mode
+        self.async_set_updated_data(state)
+        return False
+
+    async def _async_restore_run_mode(self, before: int | None, sent: Mapping[str, Any]) -> str:
+        """A later step of a pump write failed: go back to the run mode from before. What to tell the user."""
+        mode = sent.get("Mode")
+        if (
+            self.device_type != DEVICE_TYPE_GYRE or mode == before
+            or mode not in RUN_MODES or before not in RUN_MODES
+            or self.client.turning_off or self._pump_mode != mode
+        ):
+            return ""
+        try:
+            await self._async_send({"Mode": before})
+        except (GizwitsCloudError, HomeAssistantError):
+            return f" The run mode of the pump is now {RUN_MODES[mode]}."
+        return f" The run mode of the pump is {RUN_MODES[before]} again."
+
+    def _keep_model_choice(self, before: Attrs, sent: Mapping[str, Any]) -> None:
+        """A model in the options wins over the pump's report, so a newly chosen one goes there too."""
+        options = self.config_entry.options
+        chosen = {
+            option: sent[name] for name, option in (("Model_A", "model_a"), ("Model_B", "model_b"))
+            if name in sent and sent[name] != before.get(name) and options.get(option, -1) in (0, 1)
+        }
+        if chosen:
+            self.hass.config_entries.async_update_entry(self.config_entry, options={**options, **chosen})
 
     def _hold(self, wire: dict[str, Any]) -> None:
         wire = {name: value for name, value in wire.items() if name not in self.product.momentary}
@@ -490,6 +548,13 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         self.async_set_updated_data(state)
 
     async def async_initialize(self) -> MaxspectDeviceState:
+        state = await self._async_first_status()
+        self._rebuild_attrs()
+        # What was planned before a restart.
+        self._plan_follow_up({})
+        return state
+
+    async def _async_first_status(self) -> MaxspectDeviceState:
         if self.device_type != DEVICE_TYPE_GYRE:
             return await self._async_update_data()
         try:

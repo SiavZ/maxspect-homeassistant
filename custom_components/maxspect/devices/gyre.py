@@ -14,12 +14,15 @@ from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTime
 from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
 
-from ..const import MODE_FEED, MODE_OFF, MODE_ON, MODE_PROGRAMMING, MODE_WATER_FLOW
+from ..api import protection
+from ..const import MODE_EXIT_FEED, MODE_FEED, MODE_OFF, MODE_ON, MODE_PROGRAMMING, MODE_WATER_FLOW
 from ..gyre_program import LINKS, PATTERNS, decode_program, encode_program
 from .base import Action, Attrs, Button, Changes, Number, Product, Select, refuse
 
-_RUN_MODES = {MODE_WATER_FLOW: "Water movement", MODE_PROGRAMMING: "User program"}
+RUN_MODES = {MODE_WATER_FLOW: "Water movement", MODE_PROGRAMMING: "User program"}
 _MODELS = ("XF330CE", "XF350CE")
+# Seconds for the pump to end a feeding by itself before it is told to.
+_FEEDING_GRACE = 15
 _CODES = {name: code for code, name in PATTERNS.items()}
 
 # The built-in schedules of the app, which has no names for them (ParseCoolDataUtil.java:577-1018).
@@ -43,18 +46,42 @@ _FIELDS = {"speed": "signed_power_percent", "min_speed": "alternate_power_percen
 
 def _check_ready(attrs: Attrs) -> None:
     """While the pump is off or feeding the app lets the user do nothing else."""
-    mode = attrs.get("Mode")
-    if mode is None:
-        refuse("The pump has not reported its mode yet. Try again in a moment.")
-    if mode == MODE_OFF:
-        refuse("The pump is off. Turn it on first.")
-    if mode == MODE_FEED:
-        refuse("The pump is paused for feeding. Resume the pumps first.")
+    if text := protection(attrs.get("Mode"), {}):
+        refuse(text)
+
+
+def set_mode(attrs: Attrs, mode: int) -> Changes:
+    """The power switch and the feeding buttons. When the pump forbids it, the sending code says so."""
+    changes: dict[str, Any] = {"Mode": mode}
+    if mode == MODE_FEED and "Time_Feed" in attrs:
+        changes["_feeding_until"] = dt_util.utcnow().timestamp() + attrs["Time_Feed"] * 60 + _FEEDING_GRACE
+    return changes
+
+
+def _end_feeding(attrs: Attrs) -> Changes | None:
+    if attrs.get("_feeding_until") and attrs.get("Mode") == MODE_FEED:
+        return {"Mode": MODE_EXIT_FEED, "_feeding_until": 0}
+    return None
+
+
+def _plan_feeding_end(
+    attrs: Attrs, sent: dict[str, Any]
+) -> tuple[float, Callable[[Attrs], Changes | None]] | None:
+    """The app ends a feeding itself when its countdown is over (CoolFeedCountDownDialog.java:80-87)."""
+    if until := attrs.get("_feeding_until"):
+        return max(until - dt_util.utcnow().timestamp(), 0), _end_feeding
+    return None
+
+
+def _remember(attrs: Attrs) -> dict[str, Any]:
+    """The feeding started here is over when the pump reports another mode."""
+    over = attrs.get("_feeding_until") and attrs.get("Mode", MODE_FEED) != MODE_FEED
+    return {"_feeding_until": 0} if over else {}
 
 
 def _check_editable(attrs: Attrs) -> None:
     _check_ready(attrs)
-    if attrs["Mode"] not in _RUN_MODES:
+    if attrs["Mode"] not in RUN_MODES:
         refuse("The pump is between two modes. Choose a run mode first.")
 
 
@@ -157,7 +184,7 @@ def _model(channel: str) -> Select:
 
 def _write_run_mode(attrs: Attrs, option: str) -> Changes:
     _check_ready(attrs)
-    return {"Mode": next(mode for mode, name in _RUN_MODES.items() if name == option)}
+    return {"Mode": next(mode for mode, name in RUN_MODES.items() if name == option)}
 
 
 def _write_feeding_duration(attrs: Attrs, value: float) -> Changes:
@@ -250,8 +277,8 @@ PRODUCT = Product(
         Select(
             key="run_mode",
             name="Run mode",
-            options=list(_RUN_MODES.values()),
-            read=lambda attrs: _RUN_MODES.get(attrs.get("Mode")),
+            options=list(RUN_MODES.values()),
+            read=lambda attrs: RUN_MODES.get(attrs.get("Mode")),
             write=_write_run_mode,
         ),
         _pattern("a"),
@@ -304,4 +331,8 @@ PRODUCT = Product(
     blobs={"Time": 7, "Manual": 62, "Auto": 781},
     is_on=lambda attrs: None if "Mode" not in attrs else attrs["Mode"] != MODE_OFF,
     power=_power,
+    remember=_remember,
+    follow_up=_plan_feeding_end,
+    # The reset and the clock are presses. The mode counts only when the pump reports it.
+    momentary=frozenset({"Factory_Settings", "Time", "Mode"}),
 )

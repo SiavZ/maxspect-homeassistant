@@ -726,20 +726,14 @@ async def test_gyre_product_sits_next_to_the_gyre_classes(
     assert hass.states.get(feeding).state == "10"
     assert hass.states.get("sensor.maxspect_my_gyre_mode").state == "On"
 
-    with pytest.raises(HomeAssistantError, match="not supported yet"):
-        await hass.services.async_call("number", "set_value", {"entity_id": feeding, "value": 20}, blocking=True)
-    assert hass.states.get(feeding).state == "10"
-
-    with patch.object(coordinator, "_async_send_gyre") as send:
-        await hass.services.async_call(
-            DOMAIN, "set_gyre_flow", {"entity_id": "switch.maxspect_my_gyre_pump_power"}, blocking=True
-        )
-        send.assert_awaited_once_with({"Manual": b"\1" + bytes(61)})
-        await hass.services.async_call("number", "set_value", {"entity_id": feeding, "value": 20}, blocking=True)
-    assert hass.states.get(feeding).state == "20"
-    mock_maxspect_client.last_report_attrs = {"Time_Feed": 20}
-    coordinator._on_device_push()
-    assert "Time_Feed" not in coordinator._held
+    send = mock_maxspect_client.async_write_attrs
+    await hass.services.async_call(
+        DOMAIN, "set_gyre_flow", {"entity_id": "switch.maxspect_my_gyre_pump_power"}, blocking=True
+    )
+    send.assert_awaited_once_with({"Manual": b"\1" + bytes(61)})
+    await hass.services.async_call("number", "set_value", {"entity_id": feeding, "value": 20}, blocking=True)
+    send.assert_awaited_with({"Time_Feed": 20})
+    assert not coordinator._held
     cloud.async_set_attrs.assert_not_awaited()
 
     await coordinator.async_set_power(False)

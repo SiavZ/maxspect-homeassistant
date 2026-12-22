@@ -23,6 +23,8 @@ ENTITIES = {entity.key: entity for entity in PRODUCT.entities}
 BLOCKS = {0: "000003", 1: "01010a44", 2: "0200050f", 3: "0301084a81000644c1", 4: "040106"}
 # Allowed links of pump B: GosApplication.java:287-296.
 LINKS = {0: (), 1: (5, 6, 7), 2: (5, 6, 7, 8), 3: (5, 6, 7), 4: (5, 6)}
+# The app's reader keeps these too (ParseCoolDataUtil.java:365-569), but it offers no way to make them.
+READ_ONLY = {(0, 5), (0, 6), (1, 8)}
 
 # MAXSPECT_PROTOCOL.MD:325-331 and :341
 CAPTURED_AUTO = (
@@ -64,6 +66,10 @@ def test_every_pattern_pair_survives_decode_and_encode():
             entries = decode_program(value, scheduled=False)
             if b < 5 or b in LINKS[a]:
                 assert encode_program(entries, scheduled=False) == value, (a, b)
+            elif (a, b) in READ_ONLY:
+                assert entries[0]["b"]["pattern_code"] == b
+                with pytest.raises(ValueError, match="Pump B cannot use"):
+                    encode_program(entries, scheduled=False)
             else:
                 assert entries == [], (a, b)
 

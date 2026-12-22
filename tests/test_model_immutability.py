@@ -205,6 +205,7 @@ class TestModelImmutability:
         client = MaxspectClient("192.0.2.1")
         flags = _flags_for_dps(20, 21)
         client._process_push(b"\x14" + flags + b"\x00\x00")
+        client._process_push(b"\x14" + _flags_for_dps(18) + b"\x01")
         client._connected = True
         client._writer = MagicMock(drain=AsyncMock())
         client._writer.write.side_effect = lambda frame: client._process_push(b"\x14" + frame[9:])

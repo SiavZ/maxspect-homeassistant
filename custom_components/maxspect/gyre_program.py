@@ -9,6 +9,9 @@ PATTERNS = {
 # Pump A's pattern: the ways pump B can be linked to it.
 LINKS = {0: (), 1: (5, 6, 7), 2: (5, 6, 7, 8), 3: (5, 6, 7), 4: (5, 6)}
 
+# Links the app reads but does not offer. They are shown, not written.
+_READABLE_LINKS = {**LINKS, 0: (5, 6), 1: (5, 6, 7, 8)}
+
 MAX_ENTRIES = 12
 PROGRAM_LENGTHS = {False: 62, True: 781}  # by "scheduled"
 
@@ -50,7 +53,7 @@ def decode_program(value: object, *, scheduled: bool) -> list[dict]:
             a_pattern = data[offset]
             for channel in ("a", "b"):
                 pattern = data[offset]
-                if pattern not in LINKS and (channel == "a" or pattern not in LINKS[a_pattern]):
+                if pattern not in LINKS and (channel == "a" or pattern not in _READABLE_LINKS[a_pattern]):
                     return []
                 length = {0: 3, 1: 4, 2: 4, 3: 9, 4: 3}.get(pattern, 5 if a_pattern == 3 else 3)
                 if offset + length > len(data):

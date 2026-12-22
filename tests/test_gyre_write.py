@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -10,13 +11,16 @@ from custom_components.maxspect import api
 from custom_components.maxspect.api import (
     MaxspectClient,
     MaxspectConnectionError,
+    MaxspectWriteStopped,
     _build_frame,
     _write_payload,
+    protection,
 )
 from custom_components.maxspect.const import CMD_DATA_RECV, CMD_DATA_SEND
 
 from .test_protocol_sim import (  # noqa: F401
     FakeGizwitsDevice,
+    _compact_telemetry_push,
     _mode_update_push,
     _re_enable_socket,
     auto_enable_custom_integrations,
@@ -28,15 +32,35 @@ MANUAL = bytes.fromhex("0701010a4405010a").ljust(62, b"\0")
 AUTO = bytes.fromhex("0a01010000000105000105").ljust(781, b"\0")
 
 
-class FakePump(FakeGizwitsDevice):
-    """Accepts writes on the given commands and reports them when told to."""
+def report(values: dict) -> bytes:
+    return _build_frame(CMD_DATA_RECV, b"\x14" + _write_payload(values)[1:])
 
-    def __init__(self, *, accept=(CMD_DATA_SEND, 0x0093), push=True, replace=None, on_write=None):
+
+async def until(condition) -> None:
+    async with asyncio.timeout(3):
+        while not condition():
+            await asyncio.sleep(0.01)
+
+
+class FakePump(FakeGizwitsDevice):
+    """Accepts writes on the given commands and reports them when told to.
+
+    `reports` are the values it reports after each handshake, by default that it runs its program.
+    """
+
+    def __init__(
+        self, *, accept=(CMD_DATA_SEND, 0x0093), push=True, replace=None, on_write=None, reports=({"Mode": 1},)
+    ):
         super().__init__()
+        self.reports = reports
         self.accept, self.push, self.replace, self.on_write = accept, push, replace, on_write
         self.writes: list[tuple[int, bytes]] = []
         self.log: list[str] = []
         self.stored: bytes | None = None
+
+    async def _handle_client(self, reader, writer):
+        self._pushes = [report(values) for values in self.reports]
+        await super()._handle_client(reader, writer)
 
     def _report(self) -> None:
         if self.stored is not None:
@@ -76,6 +100,7 @@ async def connect():
         client = MaxspectClient("127.0.0.1", pump.port, polling=False)
         opened.append((client, pump))
         await client.async_connect()
+        await until(lambda: len(client._reported) >= len({name for values in pump.reports for name in values}))
         return client
 
     yield _connect
@@ -109,6 +134,12 @@ FORBIDDEN = [
     {"Mode": 6}, {"Mode": True}, {"Mode": 1.0}, {"Time_Feed": 4}, {"Time_Feed": 121}, {"Wash": 101},
     {"Model_A": 2}, {"Factory_Settings": 0}, {"Manual": MANUAL[:-1]}, {"Manual": bytes(62)},
     {"Auto": AUTO + b"\0"}, {"Time": b"\0" * 6}, {"Manual": MANUAL.hex()}, {"Mode": 0, "Reboot": 1},
+    {"Time": b"\xff" * 7}, {"Time": bytes.fromhex("001a0d160e0509")}, {"Time": bytes.fromhex("011a0c160e0509")},
+    # Slot at 00:07; random at 10 %; a pulse time the app does not have; bytes after the counted length
+    {"Auto": bytes.fromhex("0a01010007000105000105").ljust(781, b"\0")},
+    {"Manual": bytes.fromhex("06040101000105").ljust(62, b"\0")},
+    {"Manual": bytes.fromhex("0701010a4305010a").ljust(62, b"\0")},
+    {"Manual": MANUAL[:-1] + b"\1"},
 ]
 
 
@@ -145,12 +176,20 @@ async def test_silent_pump_is_asked_for_its_status(connect):
 async def test_ignored_write_is_repeated_as_the_app_sends_it(connect):
     pump = FakePump(accept=(0x0093,))
     client = await connect(pump)
-    await client.async_write_attrs({"Mode": 1})
+    await client.async_write_attrs({"Time_Feed": 30})
     # libGizWifiDaemon.so 0xb0e84: command 0x0093 and a serial number
     assert pump.writes == [
-        (CMD_DATA_SEND, bytes.fromhex("1100000004000001")),
-        (0x0093, bytes.fromhex("00000001" "1100000004000001")),
+        (CMD_DATA_SEND, bytes.fromhex("110000000800001e")),
+        (0x0093, bytes.fromhex("00000001" "110000000800001e")),
     ]
+
+
+async def test_ignored_mode_is_not_repeated(connect):
+    pump = FakePump(accept=(0x0093,))
+    client = await connect(pump)
+    with pytest.raises(MaxspectConnectionError, match="did not confirm the change of Mode"):
+        await client.async_set_mode(0)
+    assert pump.writes == [(CMD_DATA_SEND, _write_payload({"Mode": 0}))]
 
 
 async def test_never_confirmed_write_raises_after_one_repeat(connect):
@@ -202,9 +241,139 @@ async def test_lost_connection_raises_and_does_not_repeat(connect):
 async def test_write_is_not_repeated_when_someone_turned_the_pump_off(connect):
     pump = FakePump(accept=(), on_write=lambda pump: pump.queue_push(_mode_update_push(3)))
     client = await connect(pump)
-    with pytest.raises(MaxspectConnectionError, match="turned off or started feeding"):
+    with pytest.raises(MaxspectWriteStopped, match="The pump is off"):
         await client.async_write_attrs({"Mode": 0})
     assert len(pump.writes) == 1
+
+
+@pytest.mark.parametrize(("mode", "allowed"), [
+    (None, {3}), (0, {0, 1, 2, 3, 4, 5}), (1, {0, 1, 2, 3, 4, 5}), (2, {3, 4}), (3, {3, 5}),
+])
+def test_what_off_and_feeding_allow(mode, allowed):
+    # CoolOffStateDialog.java:26-28: the app lets the user do nothing else
+    assert {new for new in range(6) if protection(mode, {"Mode": new}) is None} == allowed
+    assert (protection(mode, {"Manual": MANUAL}) is None) == (mode in (0, 1))
+    assert (protection(mode, {"Mode": 5, "Manual": MANUAL}) is None) == (mode in (0, 1))
+
+
+@pytest.mark.parametrize("mode", [2, 3])
+async def test_mode_reported_by_the_new_connection_stops_the_write(connect, mode):
+    pump = FakePump(reports=({"Mode": mode},))
+    client = await connect(pump)
+    await client.async_disconnect()  # the write connects again
+    for values in ({"Mode": 1}, {"Manual": MANUAL}, {"Factory_Settings": 1}):
+        with pytest.raises(MaxspectWriteStopped):
+            await client.async_write_attrs(values)
+    assert pump.writes == []
+    await client.async_set_mode(3)
+    assert len(pump.writes) == 1
+
+
+async def test_pump_that_does_not_say_its_mode_gets_nothing_but_power_off(connect, monkeypatch):
+    pump = FakePump(reports=())
+    client = await connect(pump)
+    real = asyncio.wait_for
+    monkeypatch.setattr(api.asyncio, "wait_for", lambda task, timeout: real(task, min(timeout, 0.5)))
+    with pytest.raises(MaxspectConnectionError, match="No operating-mode status"):
+        await client.async_write_attrs({"Mode": 1})
+    assert pump.writes == []
+    await client.async_set_mode(3)
+    assert len(pump.writes) == 1
+
+
+async def test_repeat_looks_at_the_mode_of_a_connection_made_meanwhile(connect):
+    pump = FakePump(accept=())
+    client = await connect(pump)
+    write = asyncio.create_task(client.async_write_attrs({"Manual": MANUAL}))
+    await until(lambda: pump.writes)
+    pump.reports = ({"Mode": 3},)
+    await client.async_connect()
+    with pytest.raises(MaxspectWriteStopped, match="The pump is off"):
+        await write
+    assert len(pump.writes) == 1
+
+
+async def test_value_the_pump_already_has_counts_as_confirmed(connect):
+    # README: the tested pump reports changes only
+    pump = FakePump(accept=(), reports=({"Mode": 0}, {"Manual": MANUAL}))
+    client = await connect(pump)
+    client._process_push(_compact_telemetry_push(mode=5)[8:])  # "on" while a program runs
+    await client.async_write_attrs({"Mode": 0})
+    await client.async_write_attrs({"Manual": MANUAL})
+    assert len(pump.writes) == 2
+
+
+async def test_write_does_not_undo_a_newer_change(connect):
+    pump = FakePump(
+        accept=(), reports=({"Mode": 1}, {"Time_Feed": 10}),
+        on_write=lambda pump: pump.queue_push(report({"Time_Feed": 60})),
+    )
+    client = await connect(pump)
+    with pytest.raises(MaxspectWriteStopped, match="Time_Feed was changed somewhere else"):
+        await client.async_write_attrs({"Time_Feed": 15})
+    assert len(pump.writes) == 1
+
+
+async def test_power_off_ends_the_other_writes(connect, monkeypatch):
+    monkeypatch.setattr(api, "_CONFIRM_WAITS", (5, 5))
+    pump = FakePump(accept=())
+    client = await connect(pump)
+    others = [
+        asyncio.create_task(client.async_write_attrs(values)) for values in ({"Manual": MANUAL}, {"Wash": 90})
+    ]
+    await until(lambda: pump.writes)
+    pump.accept = (CMD_DATA_SEND,)
+    async with asyncio.timeout(1):
+        # The second one does not end the first
+        await asyncio.gather(client.async_set_mode(3), client.async_set_mode(3))
+    for result in await asyncio.gather(*others, return_exceptions=True):
+        assert isinstance(result, MaxspectWriteStopped)
+    off = (CMD_DATA_SEND, _write_payload({"Mode": 3}))
+    assert pump.writes == [(CMD_DATA_SEND, _write_payload({"Manual": MANUAL})), off, off]
+    assert not client.turning_off
+
+
+async def test_power_off_ends_the_wait_for_the_first_status(connect):
+    pump = FakePump(reports=())
+    client = await connect(pump)
+    other = asyncio.create_task(client.async_write_attrs({"Mode": 1}))
+    await until(lambda: 0x0093 in pump.received_commands)
+    async with asyncio.timeout(1):
+        await client.async_set_mode(3)
+    assert isinstance((await asyncio.gather(other, return_exceptions=True))[0], MaxspectConnectionError)
+    assert pump.writes == [(CMD_DATA_SEND, _write_payload({"Mode": 3}))]
+
+
+async def test_feeding_does_not_stop_a_power_off(connect):
+    pump = FakePump(accept=(), on_write=lambda pump: pump.queue_push(_mode_update_push(2)))
+    client = await connect(pump)
+    with pytest.raises(MaxspectConnectionError, match="did not confirm"):
+        await client.async_set_mode(3)
+
+
+@pytest.mark.parametrize(("values", "error"), [
+    ({"Factory_Settings": 1}, MaxspectWriteStopped), ({"Time": bytes.fromhex("001a0c160e0509")}, MaxspectWriteStopped),
+    ({"Time_Feed": 15}, MaxspectConnectionError),
+])
+async def test_what_may_have_arrived_must_not_go_another_way(connect, values, error):
+    client = await connect(FakePump())
+    client._writer.drain = AsyncMock(side_effect=ConnectionResetError("gone"))
+    with pytest.raises(error):
+        await client.async_write_attrs(values)
+
+
+async def test_model_confirmed_late_is_still_the_new_model(connect):
+    pump = FakePump(accept=(), reports=({"Mode": 1}, {"Model_A": 0, "Model_B": 0}))
+    client = await connect(pump)
+    with pytest.raises(MaxspectConnectionError):
+        await client.async_write_attrs({"Model_A": 1, "Model_B": 0})
+    models = lambda *values: client._process_push(bytes.fromhex("14000000300000") + bytes(values))
+    models(0, 1)
+    assert (client.state.model_a, client.state.model_b) == (0, 0)
+    models(1, 0)
+    assert (client.state.model_a, client.state.model_b) == (1, 0)
+    models(0, 0)
+    assert (client.state.model_a, client.state.model_b) == (1, 0)
 
 
 @pytest.mark.parametrize("values", [{"Factory_Settings": 1}, {"Time": bytes.fromhex("001a0c160e0509")}])
