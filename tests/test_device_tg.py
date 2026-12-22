@@ -1,0 +1,542 @@
+"""Aquarium system: every expected value comes from the decompiled app.
+
+NG = NewGosSleeveBarrelControlActivity.java, MW = MakeWavePumpActivity.java, PP = PrimaryPumpActivity.java,
+AL = AlgalLampActivity.java, SA = SetAlarmActivity.java, WL = WaterLevelActivity.java.
+"""
+
+import json
+import random
+from datetime import UTC, datetime, time, timedelta
+from unittest.mock import patch
+
+import pytest
+import voluptuous as vol
+
+from homeassistant.exceptions import ServiceValidationError
+
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.maxspect.const import CONF_CLOUD_PRODUCT_KEY, DEVICE_TYPE_AQUARIUM_SYS, DOMAIN
+from custom_components.maxspect.devices.base import Button, Described
+from custom_components.maxspect.devices.tg import PRODUCT
+
+from .conftest import GYRE_CONFIG_DATA, setup_integration
+
+TG_KEY = "11c81d63c4194a81aa05e297b94bd493"
+
+BY_KEY = {(type(item).__name__, item.key): item for item in PRODUCT.entities}
+
+FEED = bytes([20, 3, *range(0xA0, 0xB3)])
+LAMP_TAIL = "a1a2a3a4a5"
+ASK = bytes([1, 0, 0, 0])
+NORMAL = {
+    "Mode_Run": 0,
+    "Mode_Wave_Pump": 0,
+    "Manual_Feed": FEED,
+    "Level_Main_Pump": bytes([1, 4]),
+    "Maunal_Skimmer": bytes([1, 5]),
+    "bak11": bytes.fromhex("0209001200" + LAMP_TAIL),
+}
+
+
+def find(key: str, kind: str | None = None) -> Described:
+    found = [item for (name, item_key), item in BY_KEY.items() if item_key == key and kind in (None, name)]
+    assert len(found) == 1, key
+    return found[0]
+
+
+def lamp(head: str) -> dict:
+    return {"bak11": bytes.fromhex(head + LAMP_TAIL)}
+
+
+def test_keys_are_unique() -> None:
+    assert len(BY_KEY) == len(PRODUCT.entities)
+
+
+@pytest.mark.parametrize(
+    ("key", "change", "value", "sent"),
+    [
+        ("run_mode", {}, "Off", {"Mode_Run": 1}),  # NG:932
+        ("run_mode", {"Mode_Run": 1}, "Normal", {"Mode_Run": 0}),  # NG:1230
+        ("run_mode", {"Mode_Run": 3}, "Normal", {"Mode_Run": 0}),  # NG:482-485
+        ("run_mode", {}, "Water change", {"Mode_Run": 2}),  # NG:506-509
+        ("run_mode", {"Mode_Run": 2}, "Normal", {"Mode_Run": 0}),  # NG:513-516
+        ("run_mode", {"Mode_Run": 2}, "Off", {"Mode_Run": 1}),
+        ("run_mode", {"Mode_Run": None}, "Off", {"Mode_Run": 1}),
+        # NG:490-500: minutes / 5 in byte 1, the rest as received
+        ("feeding_duration", {}, "5 min", {"Manual_Feed": FEED[:1] + b"\x01" + FEED[2:]}),
+        ("feeding_duration", {}, "30 min", {"Manual_Feed": FEED[:1] + b"\x06" + FEED[2:]}),
+        ("feeding_duration", {}, "360 min", {"Manual_Feed": FEED[:1] + b"\x48" + FEED[2:]}),
+        ("water_change_duration", {}, "30 min", {"Time_Water_Exchange": 3}),  # NG:520-528
+        ("water_change_duration", {}, "90 min", {"Time_Water_Exchange": 9}),
+        ("water_change_duration", {}, "180 min", {"Time_Water_Exchange": 18}),
+        ("main_pump", {}, False, {"Level_Main_Pump": bytes([0, 4])}),  # PP:201-203
+        ("main_pump", {"Level_Main_Pump": bytes([0, 4])}, True, {"Level_Main_Pump": bytes([1, 4])}),
+        # Off always works, whatever the stored level is
+        ("main_pump", {"Level_Main_Pump": bytes([1, 11])}, False, {"Level_Main_Pump": bytes([0, 11])}),
+        ("skimmer", {"Maunal_Skimmer": bytes([1, 0])}, False, {"Maunal_Skimmer": bytes([0, 0])}),
+        ("main_pump_level", {}, 10.0, {"Level_Main_Pump": bytes([1, 10])}),
+        # The app sends a level while the pump is off too; here only when the stored one is not valid.
+        ("main_pump_level", {"Level_Main_Pump": bytes([0, 0])}, 3.0, {"Level_Main_Pump": bytes([0, 3])}),
+        ("skimmer", {}, False, {"Maunal_Skimmer": bytes([0, 5])}),  # PP:205-207
+        ("skimmer_level", {}, 1.0, {"Maunal_Skimmer": bytes([1, 1])}),
+        ("flow_pumps", {}, False, {"Mode_Wave_Pump": 2}),  # MW:796
+        ("flow_pumps", {"Mode_Wave_Pump": 2}, True, {"Mode_Wave_Pump": 0}),  # MW:786
+        (  # NG:806-810
+            "preset_fot", {}, None,
+            {"Maunal_Wave_Pump": bytes([6, 0, 1, 7, 0, 1, 7]), "Maunal_Skimmer": bytes([1, 7]),
+             "Level_Main_Pump": bytes([1, 9]), "Temp_Low_Alert_05": 23.0, "Temp_High_Alert_05": 27.0},
+        ),
+        (  # NG:818-822
+            "preset_lps", {}, None,
+            {"Maunal_Wave_Pump": bytes([7, 1, 1, 6, 2, 5, 1, 6]), "Maunal_Skimmer": bytes([1, 7]),
+             "Level_Main_Pump": bytes([1, 9]), "Temp_Low_Alert_05": 23.0, "Temp_High_Alert_05": 27.0},
+        ),
+        (  # NG:830-834
+            "preset_sps", {}, None,
+            {"Maunal_Wave_Pump": bytes([6, 4, 1, 9, 6, 1, 9]), "Maunal_Skimmer": bytes([1, 7]),
+             "Level_Main_Pump": bytes([1, 9]), "Temp_Low_Alert_05": 23.0, "Temp_High_Alert_05": 26.0},
+        ),
+        ("high_temperature_alarm", {}, 28.5, {"Temp_High_Alert_05": 28.5}),  # SA:95
+        ("low_temperature_alarm", {}, 20.0, {"Temp_Low_Alert_05": 20.0}),  # SA:106
+        ("child_lock", {"Mode_Run": 1}, True, {"Switch_Child_Lock": True}),  # NG:927
+        # SA:145-174; the tones are allowed in every mode
+        ("key_tone", {"Mode_Run": 1}, True, {"bak5": 1}),
+        ("temperature_alarm_tone", {"Mode_Run": 3}, True, {"Switch_Buzzer_05": True}),
+        ("skimmer_overflow_tone", {"Mode_Run": None}, False, {"Switch_Buzzer_01": False}),
+        ("water_level_tone", {}, True, {"Switch_Buzzer_02": True}),
+        ("water_change_tone", {"Mode_Run": 2}, True, {"Switch_Buzzer_Water_Exchange": True}),
+        ("low_water_alarm", {}, True, {"bak8": 1}),  # WL:124
+        ("refugium_light", {}, {"on": False}, lamp("0009001200")),  # AL:301-305, no other check
+        ("refugium_light", lamp("0309001200"), {"on": False}, lamp("0009001200")),
+        ("refugium_light", lamp("02ffffffff"), {"on": False}, lamp("00ffffffff")),
+        ("refugium_light", lamp("0009001200"), {"on": True}, lamp("0109001200")),  # AL:329
+        ("refugium_light", {}, {"on": True}, lamp("0209001200")),
+        ("refugium_light_timer", lamp("0109001200"), True, lamp("0209001200")),  # AL:284
+        ("refugium_light_timer", {}, False, lamp("0109001200")),  # AL:288
+        ("refugium_light_start", {}, time(20, 30), lamp("02141e051e")),  # AL:208-223, over midnight
+        ("refugium_light_start", {}, time(15, 0), lamp("020f000000")),  # ends at 0:00, not 24:00
+        ("refugium_light_duration", {}, 9.0, lamp("0209001200")),  # AL:259-265
+        ("refugium_light_duration", {}, 23.0, lamp("0209000800")),
+    ],
+)
+def test_write(key, change, value, sent) -> None:
+    kind = "Number" if key.endswith("_level") else None
+    assert find(key, kind).write(NORMAL | change, value) == sent
+
+
+GATED = [
+    ("run_mode", "Feeding"), ("run_mode", "Water change"), ("feeding_duration", "5 min"),
+    ("water_change_duration", "30 min"), ("main_pump", False), ("main_pump_level", 2.0), ("skimmer", False),
+    ("skimmer_level", 2.0), ("flow_pumps", True), ("preset_fot", None), ("preset_lps", None), ("preset_sps", None),
+    ("high_temperature_alarm", 28.0), ("low_temperature_alarm", 21.0), ("low_water_alarm", True),
+    ("refugium_light", {"on": True}), ("refugium_light_timer", True), ("refugium_light_start", time(1)),
+    ("refugium_light_duration", 2.0),
+]
+
+
+@pytest.mark.parametrize("mode", [None, 1, 2, 3, 4])
+@pytest.mark.parametrize(("key", "value"), GATED)
+def test_only_in_normal_mode(key, value, mode) -> None:
+    """NG:1223-1246."""
+    assert find(key).write(NORMAL, value)
+    with pytest.raises(ServiceValidationError):
+        find(key).write(NORMAL | {"Mode_Run": mode}, value)
+
+
+def test_every_write_is_gated_or_free() -> None:
+    free = {
+        "child_lock", "key_tone", "temperature_alarm_tone", "skimmer_overflow_tone", "water_level_tone",
+        "water_change_tone", "sync_clock",
+    }
+    assert {item.key for item in PRODUCT.entities if item.write} == free | {key for key, _ in GATED}
+
+
+@pytest.mark.parametrize(
+    ("key", "change", "value"),
+    [
+        ("run_mode", {"Mode_Run": None}, "Normal"),
+        ("run_mode", {"Manual_Feed": None}, "Feeding"),
+        ("run_mode", {"Manual_Feed": bytes(21)}, "Feeding"),
+        ("feeding_duration", {"Manual_Feed": None}, "5 min"),
+        ("run_mode", {"Manual_Feed": bytes([20, 73]) + FEED[2:]}, "Feeding"),  # the app has 6 hours at most
+        ("main_pump", {"Level_Main_Pump": None}, True),
+        ("main_pump", {"Level_Main_Pump": bytes([0, 0])}, True),
+        ("main_pump", {"Level_Main_Pump": bytes([1, 11])}, True),
+        ("main_pump_level", {"Level_Main_Pump": None}, 5.0),
+        ("main_pump_level", {"Level_Main_Pump": bytes([0, 4])}, 5.0),  # PP:128
+        ("main_pump_level", {}, 5.5),
+        ("skimmer", {"Maunal_Skimmer": None}, True),
+        ("skimmer_level", {"Maunal_Skimmer": bytes([0, 4])}, 5.0),
+        ("high_temperature_alarm", {}, 28.3),
+        ("refugium_light", {"bak11": None}, {"on": False}),
+        ("refugium_light", lamp("0309001200"), {"on": True}),
+        ("refugium_light", lamp("0118001200"), {"on": True}),
+        ("refugium_light", lamp("010900123c"), {"on": True}),
+        ("refugium_light_timer", lamp("0009001200"), True),  # AL:324
+        ("refugium_light_start", lamp("0109001200"), time(1)),  # AL:437
+        ("refugium_light_start", lamp("0209000900"), time(1)),
+        ("refugium_light_duration", lamp("0109001200"), 5.0),
+        ("refugium_light_duration", lamp("0009001200"), 5.0),
+    ],
+)
+def test_refused(key, change, value) -> None:
+    with pytest.raises(ServiceValidationError):
+        find(key).write(NORMAL | change, value)
+
+
+# Set wave pumps
+
+
+def waves(attrs: dict, **data):
+    action = PRODUCT.actions["set_wave_pumps"]
+    return action.build(attrs, action.schema(data))
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "sent"),
+    [  # MW:693-776
+        (("Constant speed", 70, None), ("Constant speed", 70, None), "06 000107 000107"),
+        (("Constant speed", 0, None), ("Constant speed", -100, None), "06 000000 00000a"),
+        (("Pulsing", 60, 0.4), ("Synchronized", 60, None), "07 01010604 050106"),
+        (("Gradual pulsing", -50, 2), ("Pulsing", 100, 1.5), "08 02000542 01010a0f"),
+        (("Random", 90, None), ("Anti-synchronized", 90, None), "06 040109 060109"),
+        (("Constant speed", 20, None), ("Pulsing", -20, 10), "07 000102 0100024a"),
+        (("Pulsing", 20, 0.7), ("Pulsing", 20, 1), "08 01010207 01010241"),
+    ],
+)
+def test_wave_pumps(a, b, sent) -> None:
+    data = {}
+    for pump, (mode, flow, seconds) in (("a", a), ("b", b)):
+        data |= {f"mode_{pump}": mode, f"flow_{pump}": flow}
+        if seconds is not None:
+            data[f"time_{pump}"] = seconds
+    changes = waves(NORMAL, **data)
+    assert changes == {"Maunal_Wave_Pump": bytes.fromhex(sent)}
+
+    reported = {"Maunal_Wave_Pump": changes["Maunal_Wave_Pump"].ljust(19, b"\0")}
+    for pump, (mode, flow, seconds) in (("a", a), ("b", b)):
+        assert find(f"pump_{pump}_mode").read(reported) == mode
+        assert find(f"pump_{pump}_mode").extra(reported) == {"time": seconds}
+        assert find(f"pump_{pump}_flow").read(reported) == flow
+
+
+GOOD = {"mode_a": "Random", "flow_a": 50, "mode_b": "Random", "flow_b": 50}
+
+
+@pytest.mark.parametrize(
+    ("change", "data"),
+    [
+        ({"Mode_Run": 1}, {}),
+        ({"Mode_Run": None}, {}),
+        ({"Mode_Wave_Pump": 2}, {}),  # MW:343
+        ({}, {"flow_a": 10}),  # SetWavePumpNumDialog.java:73-83
+        ({}, {"flow_b": 0}),
+        ({}, {"time_a": 1}),
+        ({}, {"mode_b": "Pulsing"}),
+        ({}, {"mode_a": "Constant speed", "mode_b": "Synchronized"}),  # MW:211
+        ({}, {"mode_a": "Constant speed", "mode_b": "Anti-synchronized"}),
+    ],
+)
+def test_wave_pumps_refused(change, data) -> None:
+    assert waves(NORMAL, **GOOD)
+    with pytest.raises(ServiceValidationError):
+        waves(NORMAL | change, **GOOD | data)
+
+
+@pytest.mark.parametrize("pumps", [0, 1, None])
+def test_only_pumps_that_are_off_block_the_waves(pumps) -> None:
+    """MW:332-344."""
+    assert waves(NORMAL | {"Mode_Wave_Pump": pumps}, **GOOD)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [{"mode_a": "Synchronized"}, {"mode_b": "Alternating"}, {"flow_a": 110}, {"flow_a": 55}, {"time_a": 3}],
+)
+def test_wave_pumps_schema(data) -> None:
+    with pytest.raises(vol.Invalid):
+        waves(NORMAL, **GOOD | data)
+
+
+# Power, feeding, countdown, clock
+
+
+@pytest.mark.parametrize("mode", [None, 0, 1, 2, 3, 4])
+def test_power(mode) -> None:
+    attrs = {} if mode is None else {"Mode_Run": mode}
+    assert PRODUCT.is_on(attrs) is (None if mode is None else mode != 1)
+    assert PRODUCT.power(attrs, False) == {"Mode_Run": 1}  # NG:932
+    if mode in (0, 1):
+        assert PRODUCT.power(attrs, True) == {"Mode_Run": 0}  # NG:1230
+    else:
+        with pytest.raises(ServiceValidationError):
+            PRODUCT.power(attrs, True)
+
+
+@pytest.fixture
+def at(monkeypatch):
+    """Sets the clock, in seconds from the start of the test."""
+    start = datetime(2026, 12, 22, 12, tzinfo=UTC)
+    now = [start]
+    monkeypatch.setattr("custom_components.maxspect.devices.tg.dt_util.utcnow", lambda: now[0])
+    return lambda seconds: now.__setitem__(0, start + timedelta(seconds=seconds))
+
+
+def test_feeding_ends(at) -> None:
+    """The app, not the tank, ends a feeding: SetFeedTimeDialog.java:187-203."""
+    before = bytes([0, 0, 5, 0])
+    # The end is stored before the start is sent: the answer to the start can get lost.
+    end, start = find("run_mode").write(NORMAL | {"Countdown_Feed": before}, "Feeding")  # NG:475-478
+    assert start == {"Mode_Run": 3}
+    assert end == {
+        "_feeding_until": datetime(2026, 12, 22, 12, 15, tzinfo=UTC).timestamp(), "_countdown_before": "00000500",
+    }
+    assert json.loads(json.dumps(end)) == end
+    feeding = NORMAL | end | start
+    ask = {"Countdown_Feed": ASK}
+    # 45 seconds later than the tank: a longer feeding just started on the phone has then been reported.
+    at(15 * 60 + 44)
+    assert PRODUCT.poll(feeding) == PRODUCT.poll(feeding | {"Countdown_Feed": bytes(4)}) == ask
+    at(15 * 60 + 45)
+    # At every poll, until the tank reports another mode
+    for left in (None, ASK, bytes(4), bytes([0, 0, 1, 30]), before):
+        assert PRODUCT.poll(feeding | {"Countdown_Feed": left}) == {"Mode_Run": 0}
+    # Somebody started a longer one on the phone in between
+    for left in (bytes([0, 0, 1, 31]), bytes([0, 5, 59, 0])):
+        phone = feeding | {"Countdown_Feed": left}
+        asked = PRODUCT.poll(phone)
+        assert asked == ask | {"_countdown_before": left.hex()}
+        # The same time left at the next poll: the tank answered only once, so it was no new one
+        assert PRODUCT.poll(phone | {"_countdown_before": left.hex()}) == {"Mode_Run": 0}
+    # Somebody ended it and started a water change, or turned the tank off
+    for mode in (None, 0, 1, 2):
+        assert "Mode_Run" not in (PRODUCT.poll(feeding | {"Mode_Run": mode}) or {})
+
+
+def test_feeding_started_on_the_phone_is_left_alone(at) -> None:
+    at(7 * 86400)
+    for more in ({}, {"_feeding_until": 0}):
+        assert PRODUCT.poll(NORMAL | {"Mode_Run": 3} | more) == {"Countdown_Feed": ASK}
+
+
+def test_end_of_feeding_is_forgotten_after_it_passed(at) -> None:
+    end, start = find("run_mode").write(NORMAL, "Feeding")
+    feeding = NORMAL | end | start
+    # Not before: the cloud can still report the mode from before our own write
+    assert all("_feeding_until" not in (PRODUCT.poll(feeding | {"Mode_Run": mode}) or {}) for mode in (None, 0, 1, 2))
+    at(15 * 60 + 45)
+    assert PRODUCT.poll(feeding | {"Mode_Run": None}) is None
+    for mode in (0, 1, 2):
+        assert PRODUCT.poll(feeding | {"Mode_Run": mode}) == {"_feeding_until": 0}
+        # Sent from here, but not reported yet
+        assert "_feeding_until" not in (PRODUCT.poll(feeding | {"Mode_Run": mode, "_held": ["Mode_Run"]}) or {})
+    assert PRODUCT.poll(NORMAL) is None
+
+
+@pytest.mark.parametrize("early", [True, False])
+@pytest.mark.parametrize("option", ["Normal", "Off"])
+async def test_feeding_ends_also_when_a_change_by_hand_does_not_arrive(
+    hass, mock_gizwits_cloud, freezer, option, early
+) -> None:
+    """With the real coordinator: the cloud accepts the change, the tank misses it."""
+    cloud, report = mock_gizwits_cloud, {"Mode_Run": 0, "Manual_Feed": FEED.hex()}
+    cloud.async_get_device_status.side_effect = lambda did: {"attr": dict(report)}
+    data = {key: value for key, value in GYRE_CONFIG_DATA.items() if key not in ("host", "port")}
+    entry = MockConfigEntry(
+        domain=DOMAIN, data=data | {CONF_CLOUD_PRODUCT_KEY: TG_KEY}, options={"clock_sync": False}, unique_id="tank"
+    )
+    run_mode = find("run_mode")
+
+    async def later(seconds: int) -> list[dict]:
+        cloud.async_set_attrs.reset_mock()
+        freezer.tick(seconds)
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+        return [args.args[0] for args in cloud.async_set_attrs.await_args_list]
+
+    with patch.dict("custom_components.maxspect.coordinator.PRODUCTS", {DEVICE_TYPE_AQUARIUM_SYS: PRODUCT}):
+        await setup_integration(hass, entry)
+        coordinator = entry.runtime_data
+        await coordinator.async_write(lambda attrs: run_mode.write(attrs, "Feeding"))
+        report["Mode_Run"] = 3
+        await later(180 if early else 15 * 60 + 40)
+        await coordinator.async_write(lambda attrs: run_mode.write(attrs, option))
+        await later(10)  # the change still counts here
+        assert await later(15) == [{"Countdown_Feed": ASK.hex()} if early else {"Mode_Run": 0}]
+        assert await later(15 * 60) == [{"Mode_Run": 0}]
+        report["Mode_Run"] = 0
+        await later(30)
+        assert coordinator.attrs["_feeding_until"] == 0
+        await hass.config_entries.async_unload(entry.entry_id)
+
+
+def test_countdown() -> None:
+    ask = bytes([1, 0, 0, 0])
+    assert PRODUCT.poll({"Mode_Run": 3}) == {"Countdown_Feed": ask}  # NG:1240
+    assert PRODUCT.poll({"Mode_Run": 2}) == {"Countdown_Water_Exchange": ask}  # NG:1244
+    assert [PRODUCT.poll({"Mode_Run": mode}) for mode in (None, 0, 1, 4)] == [None] * 4
+
+    for key, name, mode in (
+        ("feeding_time_left", "Countdown_Feed", 3), ("water_change_time", "Countdown_Water_Exchange", 2),
+    ):
+        read = find(key).read
+        assert read({"Mode_Run": mode, name: bytes([0, 1, 2, 3])}) == 3723  # SetFeedTimeDialog.java:191
+        assert read({"Mode_Run": mode, name: ask}) is None
+        assert read({"Mode_Run": mode, name: bytes([0, 1, 60, 3])}) is None
+        assert read({"Mode_Run": mode}) is None
+        assert read({"Mode_Run": 0, name: bytes([0, 1, 2, 3])}) == 0
+        assert read({name: bytes([0, 1, 2, 3])}) is None
+
+
+def test_clock() -> None:
+    """NG:1994."""
+    now = datetime(2026, 12, 22, 14, 5, 9)
+    assert PRODUCT.clock(now) == {"Time": bytes.fromhex("001a0c160e0509")}
+    with patch("custom_components.maxspect.devices.tg.dt_util.now", return_value=now):
+        assert find("sync_clock").write({}, None) == PRODUCT.clock(now)
+
+
+# Reads
+
+
+@pytest.mark.parametrize(
+    ("key", "attrs", "value"),
+    [
+        ("run_mode", {"Mode_Run": 4}, None),
+        ("feeding_duration", {"Manual_Feed": FEED}, "15 min"),
+        ("feeding_duration", {"Manual_Feed": bytes(21)}, None),
+        ("water_change_duration", {"Time_Water_Exchange": 12}, "120 min"),
+        ("main_pump", {"Level_Main_Pump": bytes([0, 7])}, False),
+        ("main_pump_level", {"Level_Main_Pump": bytes([0, 7])}, 7),
+        ("flow_pumps", {"Mode_Wave_Pump": 0}, True),  # MW:332-344
+        ("flow_pumps", {"Mode_Wave_Pump": 2}, False),
+        ("flow_pumps", {"Mode_Wave_Pump": 1}, None),
+        # NG:818, 0.2 s
+        ("pump_a_mode", {"Maunal_Wave_Pump": bytes([7, 1, 1, 6, 2, 5, 1, 6])}, "Pulsing"),
+        ("pump_b_mode", {"Maunal_Wave_Pump": bytes([6, 3, 1, 6, 5, 1, 6])}, None),
+        ("pump_a_flow", {"Maunal_Wave_Pump": bytes([6, 0, 1, 11, 0, 1, 7])}, None),
+        ("key_tone", {"bak5": 1}, True),
+        ("low_water_alarm", {"bak8": 0}, False),
+        ("refugium_light", lamp("0209001200"), {"on": True}),
+        ("refugium_light", lamp("0309001200"), None),
+        ("refugium_light_timer", lamp("0109001200"), False),
+        ("refugium_light_start", lamp("02141e051e"), time(20, 30)),
+        ("refugium_light_start", lamp("02181e051e"), None),
+        ("refugium_light_duration", lamp("02141e051e"), 9),  # AL:483-487
+        ("temperature_1", {"Temp_051": 25.5}, 25.5),
+        ("temperature_2", {"Temp_052": 24.0}, 24.0),
+        ("main_tank_too_warm", {"Level_High_051": True}, True),
+        ("sump_tank_too_cold", {"Level_Low_052": True}, True),
+        ("water_level_low", {"bak1": True}, True),
+        ("firmware_update", {"bak7": 1}, True),
+        ("firmware_update", {"bak7": 2}, False),
+    ],
+)
+def test_read(key, attrs, value) -> None:
+    kind = "Number" if key.endswith("_level") else None
+    assert find(key, kind).read(attrs) == value
+
+
+FLAGS = {
+    # NG:1248-1252, 1264-1294
+    "main_tank_too_cold": "Level_Low_051", "main_tank_too_warm": "Level_High_051",
+    "sump_tank_too_cold": "Level_Low_052", "sump_tank_too_warm": "Level_High_052",
+    "temperature_probe_error": "Level_Temp_Error_05", "water_level_low": "bak1",
+    "pump_a_fault": "Push_A_Wave_Pump", "pump_b_fault": "Push_B_Wave_Pump", "skimmer_fault": "Push_Skimmer",
+    "main_pump_fault": "Push_Main_Pump", "collection_cup_full": "Level_Water_01",
+    # NG:917-927, SA:145-174
+    "child_lock": "Switch_Child_Lock", "temperature_alarm_tone": "Switch_Buzzer_05",
+    "skimmer_overflow_tone": "Switch_Buzzer_01", "water_level_tone": "Switch_Buzzer_02",
+    "water_change_tone": "Switch_Buzzer_Water_Exchange",
+}
+
+
+@pytest.mark.parametrize(("key", "name"), FLAGS.items())
+def test_flags_are_wired_to_their_own_value(key, name) -> None:
+    for value in (True, False):
+        assert find(key).read(dict.fromkeys(FLAGS.values(), not value) | {name: value}) is value
+
+
+@pytest.mark.parametrize(
+    ("key", "low", "high"),
+    [
+        ("main_pump_level", 1, 10), ("skimmer_level", 1, 10), ("refugium_light_duration", 1, 23),
+        ("high_temperature_alarm", 26, 31), ("low_temperature_alarm", 20, 23),
+    ],
+)
+def test_ranges(key, low, high) -> None:
+    number = find(key, "Number")
+    assert (number.native_min_value, number.native_max_value) == (low, high)
+
+
+def test_alarm_reads() -> None:
+    alarms = {"Temp_High_Alert_05": 28.5, "Temp_Low_Alert_05": 21.0}
+    assert find("high_temperature_alarm").read(alarms) == 28.5
+    assert find("low_temperature_alarm").read(alarms) == 21.0
+
+
+def test_values_have_the_type_the_cloud_gives_them() -> None:
+    """Types from the product's live schema. Without an entry a value is a whole number."""
+    lengths = {
+        "Serial_Number": 12, "Time": 7, "Level_Main_Pump": 2, "Maunal_Skimmer": 2, "Maunal_Wave_Pump": 19,
+        "Manual_Feed": 21, "Countdown_Feed": 4, "Countdown_Water_Exchange": 4, "bak11": 10,
+    }
+    whole = {"Mode_Run", "Mode_Wave_Pump", "Time_Water_Exchange", "bak5", "bak6", "bak7", "bak8"}
+    halves = {"Temp_051", "Temp_052", "Temp_High_Alert_05", "Temp_Low_Alert_05"}
+    assert (PRODUCT.blobs, PRODUCT.bools, PRODUCT.floats) == (lengths, set(FLAGS.values()), halves)
+
+    used = {"Time"}
+
+    class Seen(dict):
+        def get(self, name, default=None):
+            used.add(name)
+            return super().get(name, default)
+
+    for mode in (0, 2, 3):  # the countdowns are only read in their own mode
+        for item in PRODUCT.entities:
+            item.read(Seen(Mode_Run=mode))
+    PRODUCT.info(Seen())
+    assert used == {*lengths, *whole, *halves, *FLAGS.values()}
+
+
+def test_reads_survive_anything() -> None:
+    rng = random.Random(1)
+    for item in PRODUCT.entities:
+        assert item.read({}) is None
+    for _ in range(500):
+        attrs = {name: rng.randbytes(length) for name, length in PRODUCT.blobs.items()}
+        attrs["Maunal_Wave_Pump"] = bytes(rng.randrange(12) for _ in range(19))
+        attrs |= {name: rng.randrange(256) for name in ("Mode_Run", "Mode_Wave_Pump", "bak5", "bak6", "bak7", "bak8")}
+        attrs["Mode_Run"] %= 5
+        for item in PRODUCT.entities:
+            item.read(attrs), item.exists(attrs), item.usable(attrs)
+            if item.extra:
+                item.extra(attrs)
+        PRODUCT.info(attrs), PRODUCT.poll(attrs | {"_feeding_until": 1})
+
+
+@pytest.mark.parametrize(
+    ("bak6", "version", "exists"), [(46, "4.6", False), (47, "4.7", True), (50, "5.0", True), (None, None, True)]
+)
+def test_firmware(bak6, version, exists) -> None:
+    """NG:281-329."""
+    attrs = {} if bak6 is None else {"bak6": bak6}
+    assert PRODUCT.info(attrs).get("sw_version") == version
+    new = {item.key for item in PRODUCT.entities if not item.exists({"bak6": 46})}
+    assert new == {
+        "low_water_alarm", "water_level_low", "refugium_light", "refugium_light_timer", "refugium_light_start",
+        "refugium_light_duration",
+    }
+    assert all(find(key).exists(attrs) is exists for key in new)
+
+
+def test_serial_number() -> None:
+    assert PRODUCT.info({"Serial_Number": b"T60A12345678"}) == {"serial_number": "T60A12345678"}
+    assert PRODUCT.info({"Serial_Number": bytes(12)}) == PRODUCT.info({"Serial_Number": b"\xff" * 12}) == {}
+
+
+def test_presets_say_what_they_change() -> None:
+    for item in PRODUCT.entities:
+        if isinstance(item, Button) and item.key.startswith("preset"):
+            assert "alarms" in item.name
