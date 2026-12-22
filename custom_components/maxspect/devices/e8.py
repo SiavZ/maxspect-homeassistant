@@ -343,6 +343,10 @@ def _stretch(points: Points, change: int) -> Points:
     """Move the points away from the middle of the schedule, or towards it (E8AutoPowerActivity.java:2028)."""
     if len(points) < 2:
         refuse("The schedule needs 2 time points or more.")
+    # From here the end of a day at midnight is stored as 00:00, which sorts first. It is the end, and not the
+    # start, when the light is still on before it and stays off after it.
+    if points[0][0] == 0 and not any(points[0][1] + points[1][1]) and any(points[-1][1]):
+        points = [*points[1:], (DAY, points[0][1])]
     times = [minute for minute, _ in points]
     middle = (times[0] + times[-1]) // 2
     half = abs(change) // 2
@@ -361,7 +365,7 @@ def _stretch(points: Points, change: int) -> Points:
             elif (minute - neighbour) * way >= 0:
                 minute = neighbour - way * 10
             times[index] = neighbour = minute
-    return [(minute, levels) for minute, (_, levels) in zip(times, points)]
+    return sorted((minute % DAY, levels) for minute, (_, levels) in zip(times, points))
 
 
 def _set_schedule(attrs: Attrs, data: dict[str, Any]) -> Changes:
@@ -489,12 +493,13 @@ def _set_mood(attrs: Attrs, want: dict[str, Any]) -> Changes:
     else:
         code = raw[1]
         coloured = code in COLOUR_EFFECTS and (running if rgb is None else raw[0]) == 1
+        now = raw[7:10] if coloured else raw[34:37]
         if rgb is None:
             if not coloured and running != 4:
                 refuse("This effect has no brightness. Choose a color first.")
-            now = raw[7:10] if coloured else raw[34:37]
             rgb = [part * 255 / max(now) for part in now] if any(now) else WHITE
-        colour = _shade(rgb, brightness)
+        # Only a color given: the light keeps its brightness.
+        colour = _shade(rgb, brightness or max(now) or None)
         if not coloured:
             return {"RGB": _put(raw, {0: 4, **dict(enumerate(colour, 34))})}
     # ColourDiscModeFragment.java:42 sends these ten bytes for an effect.

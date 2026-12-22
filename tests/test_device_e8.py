@@ -328,7 +328,7 @@ RAINBOW = bytes((1,)) + RGB[1:]
 
 MOOD = [
     # ColourDiscFragment.java:141-145
-    (RGB, {}, {"rgb": (0, 255, 1)}, b"\4" + RGB[1:34] + bytes((0, 255, 1))),
+    (RGB, {}, {"rgb": (0, 255, 0), "brightness": 255}, b"\4" + RGB[1:34] + bytes((0, 255, 0))),
     # ColourDiscModeFragment.java:318-373, whole blob so the palette colour stays
     (RGB, {}, {"effect": "Deep Breath"}, BREATH),
     (RGB, {}, {"effect": "Breathing Rainbow"}, bytes.fromhex("010c0032640001ffffff") + RGB[10:]),
@@ -352,6 +352,10 @@ MOOD = [
     (RGB, {}, {"brightness": 100}, RGB[:34] + bytes((100, 0, 0))),
     (RGB[:34] + bytes(3), {}, {"brightness": 100}, RGB[:34] + bytes((100, 100, 100))),
     (OFF_BREATH, {"_mood": 1}, {"brightness": 100}, EFFECT + bytes((0, 0, 100)) + RGB[10:]),
+    # A color alone keeps the brightness
+    (RGB[:34] + bytes((51, 0, 20)), {}, {"rgb": (0, 255, 0)}, RGB[:34] + bytes((0, 51, 0))),
+    (RGB[:34] + bytes(3), {}, {"rgb": (0, 255, 0)}, RGB[:34] + bytes((0, 255, 0))),
+    (EFFECT + bytes((0, 0, 51)) + RGB[10:], {}, {"rgb": (255, 0, 0)}, EFFECT + bytes((51, 0, 0)) + RGB[10:]),
 ]
 
 
@@ -473,6 +477,14 @@ def test_adjust_schedule(change, points) -> None:
         ),
         ([(0, 0, 0), (8, 0, 80), (16, 0, 80), (24, 0, 0)], -120, [(1, 0, 0), (9, 0, 80), (15, 0, 80), (23, 0, 0)]),
         ([(14, 0, 0), (16, 0, 80), (22, 0, 80), (24, 0, 0)], 120, [(13, 0, 0), (15, 0, 80), (23, 0, 80), (23, 55, 0)]),
+        # From here the end is stored as 00:00, which sorts first
+        (
+            [(0, 0, 0), (14, 0, 0), (15, 0, 64), (16, 0, 80), (22, 0, 80), (23, 0, 64)], -120,
+            [(15, 0, 0), (16, 0, 64), (17, 0, 80), (21, 0, 80), (22, 0, 64), (23, 0, 0)],
+        ),
+        ([(14, 0, 0), (16, 0, 80), (24, 0, 0)], -1, [(0, 0, 0), (14, 0, 0), (16, 0, 80)]),
+        # The same dark point is the start of a day that ends dark
+        ([(0, 0, 0), (6, 0, 0), (12, 0, 80), (20, 0, 0)], -120, [(1, 0, 0), (7, 0, 0), (11, 0, 80), (19, 0, 0)]),
     ],
 )
 def test_stretch_a_day_that_ends_at_24(stored, change, points) -> None:
