@@ -201,7 +201,6 @@ def mock_cloud_client() -> AsyncMock:
     cloud.did = "test-did-001"
     cloud.async_login = AsyncMock()
     cloud.async_set_mode = AsyncMock()
-    cloud.async_set_attr = AsyncMock()
     cloud.async_set_attrs = AsyncMock()
     cloud.async_is_online = AsyncMock(return_value=True)
     cloud.async_close = AsyncMock()

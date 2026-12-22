@@ -6,7 +6,7 @@ import pytest
 
 from custom_components.maxspect.api import (
     MaxspectClient, MaxspectConnectionError, READ_CONFIG_DPS, READ_STATE_NOTIFY,
-    _build_write_payload,
+    _write_payload,
 )
 from custom_components.maxspect.const import DP_LENGTHS, GYRE_DP_NAMES
 from .conftest import setup_integration
@@ -26,7 +26,7 @@ def report(values, action=0x14):
 def test_reads_never_use_the_device_write_opcode():
     assert READ_STATE_NOTIFY == bytes.fromhex("12000400000000")
     assert READ_CONFIG_DPS == bytes.fromhex("127fffffffffff")
-    assert _build_write_payload(18, 2) == bytes.fromhex("1100000004000002")
+    assert _write_payload({"Mode": 2}) == bytes.fromhex("1100000004000002")
 
 
 def test_all_47_datapoints_from_full_read_response():
@@ -68,7 +68,7 @@ async def test_local_control_waits_for_matching_device_report(command, reported)
     client._writer = writer
     await client.async_set_mode(command)
     assert client.state.mode == reported
-    assert writer.write.call_args.args[0][-8:] == _build_write_payload(18, command)
+    assert writer.write.call_args.args[0][-8:] == _write_payload({"Mode": command})
 
 
 async def test_model_and_local_control_options(hass, gyre_config_entry):

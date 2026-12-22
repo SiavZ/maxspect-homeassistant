@@ -290,10 +290,6 @@ class GizwitsCloudClient:
         )
         _LOGGER.debug("Cloud control OK: %s", ", ".join(attrs))
 
-    async def async_set_attr(self, attr: str, value: Any, did: str | None = None) -> None:
-        """Send a single attribute to the device."""
-        await self.async_set_attrs({attr: value}, did)
-
     async def async_set_mode(self, mode: int, did: str | None = None) -> None:
         """Send a Mode control command to the device (Gyre devices)."""
         await self.async_set_attrs({"Mode": mode}, did)

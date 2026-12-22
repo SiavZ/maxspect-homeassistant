@@ -131,7 +131,7 @@ async def test_an_expiry_in_the_past_does_not_log_in_every_time(client, server, 
 @pytest.mark.parametrize("status", [200, 400, 401])
 async def test_rejected_token_logs_in_once_and_repeats(client, server, code, status) -> None:
     server.queue["control"] = [(status, {"error_code": code})]
-    await client.async_set_attr("Mode", 3)
+    await client.async_set_attrs({"Mode": 3})
     assert server.paths() == [
         "/app/login", "/app/control/d", "/app/login", "/app/control/d",
     ]
@@ -150,7 +150,7 @@ async def test_two_calls_with_a_rejected_token_log_in_once(client, server) -> No
 async def test_second_token_error_is_raised(client, server) -> None:
     server.queue["control"] = [(400, {"error_code": 9006})] * 3
     with pytest.raises(GizwitsCloudError) as err:
-        await client.async_set_attr("Mode", 3)
+        await client.async_set_attrs({"Mode": 3})
     assert not isinstance(err.value, GizwitsCloudAuthError)
     assert server.paths().count("/app/control/d") == 2
 
@@ -269,7 +269,7 @@ def test_error_is_shown_by_home_assistant() -> None:
 
 async def test_attributes_go_out_in_one_call(client, server) -> None:
     await client.async_set_attrs({"channel_1": 10, "channel_2": 20}, did="other")
-    await client.async_set_attr("MODE", "auto")
+    await client.async_set_attrs({"MODE": "auto"})
     await client.async_set_mode(5)
     controls = [(url.path, data) for _, url, data in server.calls if "control" in url.path]
     assert controls == [

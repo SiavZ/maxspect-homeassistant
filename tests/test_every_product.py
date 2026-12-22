@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -155,3 +156,22 @@ def test_the_examples_in_the_forms_are_accepted() -> None:
                     schema = product.actions[name].schema
                     fields = {vol.Marker(marker).schema: check for marker, check in schema.schema.items()}
                     vol.Schema(fields[key])(value)
+
+
+def test_the_examples_in_the_readme_are_accepted() -> None:
+    readme = (COMPONENT.parent.parent / "README.md").read_text()
+    calls = [yaml.safe_load(text) for text in re.findall(r"```yaml\n(action: .*?)```", readme, re.S)]
+    named = set(re.findall(r"`maxspect\.(\w+)`", readme))
+    assert named == {name for product in PRODUCTS.values() for name in product.actions}
+    for call in calls:
+        name = call["action"].removeprefix("maxspect.")
+        assert call["target"]["entity_id"].startswith("switch.")
+        accepted = 0
+        for product in PRODUCTS.values():
+            if name in product.actions:
+                try:
+                    vol.Schema(product.actions[name].schema)(call["data"])
+                    accepted += 1
+                except vol.Invalid:
+                    pass  # six values do not fit a lamp with eight channels
+        assert accepted, name

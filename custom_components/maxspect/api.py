@@ -238,11 +238,6 @@ def _write_payload(values: Mapping[str, int | bytes]) -> bytes:
     return bytes([ACTION_WRITE]) + flags.to_bytes(ATTR_FLAGS_LEN, "big") + data
 
 
-def _build_write_payload(dp_id: int, value: int) -> bytes:
-    """Build a write payload for one data point."""
-    return _write_payload({GYRE_DP_NAMES[dp_id]: value})
-
-
 def _report_confirms(name: str, sent: int | bytes, reported: Any) -> bool:
     if name == "Mode":
         return _mode_matches_request(sent, reported)

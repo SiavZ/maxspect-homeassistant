@@ -27,7 +27,7 @@ Maxspect Gyre pumps and LED fixtures use the **Gizwits IoT platform**.
 | Capability | Gyre XF330CE / XF350CE | Other devices |
 |---|---|---|
 | State monitoring | LAN pushes and periodic reads; cloud fallback | Cloud polling |
-| Commands (on/off, feeding, resume) | Confirmed LAN control by default; cloud fallback | Cloud API |
+| Commands | Confirmed LAN control by default; cloud fallback | Cloud API |
 
 **Cloud credentials are required** for all Gizwits devices.
 
@@ -67,7 +67,8 @@ re-enabling it**, so the old Python client is no longer loaded.
 - **Schedule visibility** — per-channel schedule points exposed as extra state attributes
 - **Cloud + LAN hybrid** — for Gizwits devices, state updates via LAN push and cloud deltas; Gyre commands can use confirmed LAN control with cloud fallback
 - **Pump control** — on/off for Maxspect Gyre pumps and ICV6-connected pumps
-- **Light control** — on/off and per-channel brightness for Maxspect LED fixtures
+- **Light control** — modes, channels, schedules, moonlight, acclimation and more for Maxspect LED fixtures
+- **Aquarium control** — pumps, feeding, heater, light and alarms of the Aquarium 20 and the Aquarium system
 
 ## Supported Devices
 
@@ -89,11 +90,11 @@ re-enabling it**, so the old Python client is no longer loaded.
 |---|---|---|
 | ✅ Supported | Gyre XF330CE | Pump: LAN push/read/write, feeding/resume, schedules, diagnostics, cloud fallback |
 | ✅ Supported | Gyre XF350CE | Pump: LAN push/read/write, feeding/resume, schedules, diagnostics, cloud fallback |
-| 🔄 Testing | LED L165 (wifi灯) | Light |
-| ❓ Unknown | LED MJ-L265 / L290 | Light |
+| 🔄 Testing | LED L165 | Light |
+| ❓ Unknown | LED L260 / L265 / L290 | Light |
 | ❓ Unknown | LED E8 | Light |
-| ❓ Unknown | Aquarium 20 (20缸) | Combo |
-| ❓ Unknown | Aquarium System (套缸) | Combo |
+| ❓ Unknown | Aquarium 20 (20 litre tank) | Combo |
+| ❓ Unknown | Aquarium system | Combo |
 
 **Legend:** ✅ tested and confirmed working — 🔄 testing in progress — ❓ implemented but untested
 
@@ -109,6 +110,30 @@ Corrected LAN feeding/resume hardware validation on XF350CE is reported in
 captured full report has also been replayed against the same 47-field decoder.
 This is not a claim that every corrected LAN operation has been independently
 tested on both models in this environment.
+
+### What each device can do
+
+Built from the Syna-G+ app (version 1.6.7): what the app's control screens can
+set or show for a device is available here. **Only the Gyre pump has been
+tested on real hardware.** The others follow the app's code and pass tests with
+made-up data, so please read [First test on a real device](#first-test-on-a-real-device).
+
+| Device | Controls and sensors |
+|---|---|
+| Gyre XF330CE / XF350CE | Power, run mode, wave pattern and speed per pump, feeding and its duration, pump models, cleaning reminder, clock, factory reset (off by default), schedules |
+| LED L165 | Power, mode, 6 channels, color temperature mode, moonlight with lunar cycle, acclimation, schedule, demo and preview, temperature warning |
+| LED L260 / L265 / L290 | Power, mode, 6 channels, color temperature level, moonlight with lunar cycle, acclimation, photo light, schedule, demo and preview, key sound |
+| LED E8 | Power, mode, 8 channels, color temperature level, mood light, moon cycle, auto programmes (cloud pattern, power saving, acclimation), photo light, schedule, demo, fan speed |
+| Aquarium 20 | Power, light with its mode, colors and times, night light, circulation pump, night mode, heater, probes and their correction, alarms, child lock |
+| Aquarium system | Run mode (normal, off, water change, feeding), main pump, skimmer, Gyre flow pumps, presets, refugium light, temperature and water level alarms, child lock |
+
+**Not included**
+
+- Saved presets, sharing by QR code and profiles. They live on Maxspect's own
+  server. Use scenes, scripts and the actions below.
+- Groups, rooms, names, themes, account pages and Wi-Fi setup.
+- Firmware updates, restarting a device and its password lock.
+- LAN control of anything but the Gyre pump and the ICV6 devices.
 
 ## Installation
 
@@ -157,13 +182,24 @@ identify the hardware in Home Assistant; they do not reprogram the pumps.
 Choose the region where your app account is hosted, which may differ from
 your physical location. If login reports "user does not exist", check the
 region as well as the credentials. An XF350CE account used in Europe was
-successfully authenticated using the United States region.
+successfully authenticated using the United States region. The app itself uses
+United States unless you chose another region there; the form starts with Europe.
 
 1. Go to **Settings** → **Devices & Services** → **Add Integration**
 2. Search for "Maxspect"
-3. Select **Gizwits device (Gyre pump, LED lights, Aquarium)**
-4. Enter the **device IP address** (and optionally port)
-5. Enter your **Gizwits / Syna-G+ app credentials** (username, password, region)
+3. Select **Gyre pump (local network and cloud)** and enter its **IP address**,
+   or select **Light or aquarium (cloud)**, which needs no address
+4. Enter your **Syna-G+ app login** (email, password, region)
+5. If the account has several lights or aquariums, choose the one to add.
+   Repeat these steps for the next one
+
+If the password changes, Home Assistant asks for the new one. It does not send a
+refused password again for 15 minutes.
+
+**Options of lights and aquariums** (Configure): *Set the device clock
+automatically* writes the time once a day and after a time change, because
+schedules run on the clock of the device. It is on by default. For the L165,
+*Edition* chooses between the regular and the Blue lamp.
 
 #### Feeding and diagnostics
 
@@ -177,8 +213,8 @@ added; the existing power switch can stop pumps outside a timed feeding pause.
 All 47 schema data points are parsed internally. Useful decoded values and
 remaining diagnostics are exposed as entities. Reserved `Bak` fields and the
 redundant raw Auto, Manual, Backup, Model A/B, Time, Countdown Feed and Upgrade
-License entities are not created. Unused Reboot, Factory Settings and
-Current A/B raw diagnostics are also omitted. Existing entries are removed on
+License entities are not created. Raw Reboot, Factory Settings and Current A/B
+diagnostics are also omitted. Existing entries are removed on
 upgrade.
 Their underlying data remains available to the decoded sensors and saved
 programs. Unreported diagnostics stay unknown and hidden until reported.
@@ -197,6 +233,127 @@ and a received controller version takes precedence in the sensor.
 Controller modes are Water Flow/manual (0), Programming/schedule (1), Feed (2)
 and Off (3). Exit Feed (4) and On (5) are commands. Per-pump movement patterns
 are separate fields inside the Manual/Auto program blobs.
+
+### Actions
+
+The target is always the **power switch** of the device. Every action has a form
+in **Developer tools → Actions**.
+
+| Action | Device |
+|---|---|
+| `maxspect.set_schedule`, `maxspect.easy_setup`, `maxspect.start_demo` | All three lights |
+| `maxspect.adjust_schedule`, `maxspect.adjust_brightness`, `maxspect.set_photo_light` | L260/L265/L290, E8 |
+| `maxspect.preview_light` | L165, L260/L265/L290 |
+| `maxspect.set_cloud_pattern` | E8 |
+| `maxspect.set_gyre_flow`, `maxspect.set_gyre_schedule` | Gyre pump |
+| `maxspect.set_wave_pumps` | Aquarium system |
+
+```yaml
+action: maxspect.set_schedule
+target:
+  entity_id: switch.maxspect_reef_light
+data:
+  points:
+    - {time: "09:00", level: 0}
+    - {time: "12:00", values: [80, 100, 100, 40, 30, 20]}
+    - {time: "20:00", level: 0}
+```
+
+```yaml
+action: maxspect.easy_setup
+target:
+  entity_id: switch.maxspect_reef_light
+data: {mode: auto, species: lps, sunrise: "10:00", sunset: "20:00"}
+```
+
+```yaml
+action: maxspect.adjust_schedule   # or adjust_brightness with only brightness
+target:
+  entity_id: switch.maxspect_reef_light
+data: {move: 30}   # minutes; or stretch: 60, or brightness: -10
+```
+
+```yaml
+action: maxspect.set_cloud_pattern
+target:
+  entity_id: switch.maxspect_e8_light
+data: {season: Summer, region: Bali}
+```
+
+```yaml
+action: maxspect.preview_light   # set_photo_light takes the same values
+target:
+  entity_id: switch.maxspect_reef_light
+data: {values: [80, 100, 100, 40, 30, 20]}
+```
+
+```yaml
+action: maxspect.start_demo
+target:
+  entity_id: switch.maxspect_reef_light
+data: {loop: false, time: "06:00"}
+```
+
+```yaml
+action: maxspect.set_gyre_flow
+target:
+  entity_id: switch.maxspect_gyre_pump_power
+data:
+  pump_a: {pattern: Pulsing, speed: 60, pulse_time: 1}
+  pump_b: {pattern: Synchronized, speed: 60}
+```
+
+```yaml
+action: maxspect.set_gyre_schedule
+target:
+  entity_id: switch.maxspect_gyre_pump_power
+data:
+  points:
+    - time: "08:00"
+      pump_a: {pattern: Constant speed, speed: 50}
+      pump_b: {pattern: Constant speed, speed: 50}
+    - time: "22:00"
+      pump_a: {pattern: Constant speed, speed: 30}
+      pump_b: {pattern: Constant speed, speed: 30}
+```
+
+```yaml
+action: maxspect.set_wave_pumps
+target:
+  entity_id: switch.maxspect_reef_tank_power
+data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
+```
+
+### Good to know
+
+- **The mode comes first.** As in the app, a light takes channel values only in
+  mode Manual and a schedule only in mode Auto. A scene that sets the mode and
+  the channels together can fail: use a script that sets the mode first.
+- **No questions asked.** Where the app asks "are you sure?" (power on, pump
+  off, forced heating, heater off), Home Assistant does it at once.
+- **A Gyre pump that is off or paused for feeding stays that way** until you
+  turn it on or press *Resume pumps*. Other settings, and also *Start feeding
+  pause* on a pump that is off, are refused.
+- **Feeding.** Home Assistant ends a feeding that it started: on the Gyre 15
+  seconds after its duration, on the Aquarium system with the next poll. The
+  Aquarium system therefore needs "Enable polling for updates" switched on.
+- **Aquarium 20.** After turning the circulation pump on again, check that the
+  water moves. The direction of its power switch comes from the app and has not
+  been checked on a real tank. The light must stay on for at least 4 hours, also
+  between two changes: to move the period later, set the off time first. If that
+  is refused too, go through a time in between.
+- **E8.** After a schedule change, set power saving again if you use it.
+
+### First test on a real device
+
+1. Press the clock button (*Sync clock*, *Sync time* or *Sync pump clock*).
+2. Open the app and check that the clock is right and no schedule changed.
+3. Change one harmless value, such as the feeding duration or the moonlight
+   brightness, and check it in the app.
+4. Then try the rest while you can see the tank. Do not start with the factory
+   reset, the heater or the power of the main pump.
+
+Please [open an issue](../../issues) with what worked and what did not.
 
 ### Saved schedules and programmed power
 
@@ -263,7 +420,7 @@ See [Maxspect's specifications](https://www.maxspect.com/en/innovate-series/617-
 Code fixes and improvements are welcome. Key files:
 
 - ICV6 protocol: [`icv6_api.py`](custom_components/maxspect/icv6_api.py), [`icv6_coordinator.py`](custom_components/maxspect/icv6_coordinator.py)
-- Gizwits devices: [`const.py`](custom_components/maxspect/const.py), [`coordinator.py`](custom_components/maxspect/coordinator.py)
+- Gizwits devices: one file per product in [`devices/`](custom_components/maxspect/devices), [`const.py`](custom_components/maxspect/const.py), [`coordinator.py`](custom_components/maxspect/coordinator.py)
 
 ---
 
