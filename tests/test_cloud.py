@@ -155,15 +155,18 @@ async def test_second_token_error_is_raised(client, server) -> None:
     assert server.paths().count("/app/control/d") == 2
 
 
-async def test_waiting_calls_do_not_repeat_a_wrong_password(client, server) -> None:
+async def test_a_wrong_password_is_not_repeated_for_a_while(client, server) -> None:
     server.queue["login"] = [(400, {"error_code": 9020})]
     results = await asyncio.gather(
         *(client.async_get_device_status() for _ in range(5)), return_exceptions=True
     )
     assert [type(result) for result in results] == [GizwitsCloudAuthError] * 5
+    with pytest.raises(GizwitsCloudAuthError, match="9020"):
+        await client.async_login()
     assert server.paths() == ["/app/login"]
     # A server that was wrong once must not lock Home Assistant out.
-    await client.async_get_device_status()
+    with patch("custom_components.maxspect.cloud.time.monotonic", return_value=time.monotonic() + 901):
+        await client.async_get_device_status()
     assert server.logins == 1
 
 
@@ -176,6 +179,7 @@ async def test_waiting_calls_do_not_repeat_a_wrong_password(client, server) -> N
         ((400, {"error_code": 9042}), "The device is offline."),
         ((200, {"error_code": 9042}), "The device is offline."),
         ((429, {"error_code": 9041}), "Too many requests. Try again in a minute."),
+        ((429, "busy"), "Too many requests. Try again in a minute."),
         ((400, {"error_code": 9025, "detail": "echo 77"}),
          "The device does not accept: channel_1, channel_2."),
         ((500, "<html>oops</html>"), "The cloud refused the request (HTTP 500)."),
@@ -246,7 +250,7 @@ async def test_wrong_login(client, server, status, code) -> None:
 
 @pytest.mark.parametrize(
     "reply",
-    [(500, "oops"), (429, {"error_code": 9041}), (200, "<html>"), (200, {"uid": "u"}),
+    [(500, "oops"), (429, {"error_code": 9041}), (400, {"error_code": 9006}), (200, "<html>"), (200, {"uid": "u"}),
      TimeoutError(), aiohttp.ClientConnectionError("x")],
 )
 async def test_login_fault_is_not_a_wrong_login(client, server, reply) -> None:
