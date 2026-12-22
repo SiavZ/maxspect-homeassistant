@@ -334,6 +334,8 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
 - **A Gyre pump that is off or paused for feeding stays that way** until you
   turn it on or press *Resume pumps*. Other settings, and also *Start feeding
   pause* on a pump that is off, are refused.
+- **The pump has to say its mode first.** Right after a connection Home Assistant
+  waits up to 10 seconds for it before it sends anything but power on or off.
 - **Feeding.** Home Assistant ends a feeding that it started: on the Gyre 15
   seconds after its duration, on the Aquarium system with the next poll. The
   Aquarium system therefore needs "Enable polling for updates" switched on.

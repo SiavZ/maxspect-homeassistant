@@ -398,3 +398,13 @@ def test_reads_never_raise() -> None:
         for entity in PRODUCT.entities:
             entity.read(state)
             entity.usable(state)
+
+
+def test_ranges_are_those_of_the_app():
+    assert {
+        item.key: (item.native_min_value, item.native_max_value, item.native_step)
+        for item in PRODUCT.entities if hasattr(item, "native_step")
+    } == {
+        **{f"light_{color}": (0, 100, 1) for color in ("green", "blue", "red")},
+        **{f"probe_{probe}_correction": (-5, 5, 0.5) for probe in "ab"},
+    }

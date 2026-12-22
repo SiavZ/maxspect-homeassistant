@@ -116,6 +116,7 @@ async def connect():
     ({"Wash": 90}, "110000004000005a"),
     ({"Model_B": 1, "Model_A": 0}, "110000003000000001"),
     ({"Factory_Settings": 1}, "1100000000000401"),
+    ({"Time": bytes.fromhex("001c021d0e0509")}, "11000400000000" "001c021d0e0509"),  # 29 February 2028
     ({"Time": bytes.fromhex("001a0c160e0509"), "Mode": 1}, "110004000400000100" "1a0c160e0509"),
 ])
 def test_payloads(values, payload):
@@ -247,7 +248,7 @@ async def test_write_is_not_repeated_when_someone_turned_the_pump_off(connect):
 
 
 @pytest.mark.parametrize(("mode", "allowed"), [
-    (None, {3}), (0, {0, 1, 2, 3, 4, 5}), (1, {0, 1, 2, 3, 4, 5}), (2, {3, 4}), (3, {3, 5}),
+    (None, {3, 5}), (0, {0, 1, 2, 3, 4, 5}), (1, {0, 1, 2, 3, 4, 5}), (2, {3, 4}), (3, {3, 5}),
 ])
 def test_what_off_and_feeding_allow(mode, allowed):
     # CoolOffStateDialog.java:26-28: the app lets the user do nothing else
@@ -269,7 +270,7 @@ async def test_mode_reported_by_the_new_connection_stops_the_write(connect, mode
     assert len(pump.writes) == 1
 
 
-async def test_pump_that_does_not_say_its_mode_gets_nothing_but_power_off(connect, monkeypatch):
+async def test_pump_that_does_not_say_its_mode_gets_only_power_on_and_off(connect, monkeypatch):
     pump = FakePump(reports=())
     client = await connect(pump)
     real = asyncio.wait_for
@@ -277,8 +278,25 @@ async def test_pump_that_does_not_say_its_mode_gets_nothing_but_power_off(connec
     with pytest.raises(MaxspectConnectionError, match="No operating-mode status"):
         await client.async_write_attrs({"Mode": 1})
     assert pump.writes == []
+    monkeypatch.setattr(client, "async_request_status", AsyncMock(side_effect=AssertionError("no wait")))
+    await client.async_set_mode(5)
     await client.async_set_mode(3)
-    assert len(pump.writes) == 1
+    assert len(pump.writes) == 2
+
+
+async def test_mode_of_an_earlier_connection_allows_nothing(connect):
+    pump = FakePump()
+    client = await connect(pump)
+    pump.reports = ()
+    await client.async_connect()
+    assert client.live_mode is None
+    write = asyncio.create_task(client.async_write_attrs({"Mode": 0}))
+    await until(lambda: 0x0093 in pump.received_commands)
+    assert pump.writes == []
+    client._process_push(_mode_update_push(3)[8:])
+    with pytest.raises(MaxspectWriteStopped, match="The pump is off"):
+        await write
+    assert pump.writes == []
 
 
 async def test_repeat_looks_at_the_mode_of_a_connection_made_meanwhile(connect):
@@ -312,6 +330,24 @@ async def test_write_does_not_undo_a_newer_change(connect):
     with pytest.raises(MaxspectWriteStopped, match="Time_Feed was changed somewhere else"):
         await client.async_write_attrs({"Time_Feed": 15})
     assert len(pump.writes) == 1
+
+
+async def test_change_made_elsewhere_after_the_repeat_stops_the_cloud_too(connect):
+    pump = FakePump(accept=(), reports=({"Mode": 1}, {"Time_Feed": 30}))
+    pump.on_write = lambda pump: len(pump.writes) == 2 and pump.queue_push(report({"Time_Feed": 60}))
+    client = await connect(pump)
+    with pytest.raises(MaxspectWriteStopped, match="Time_Feed was changed somewhere else"):
+        await client.async_write_attrs({"Time_Feed": 15})
+    assert len(pump.writes) == 2
+
+
+async def test_model_that_was_not_changed_keeps_its_own_choice(connect):
+    pump = FakePump(accept=(), reports=({"Mode": 1}, {"Model_A": 0, "Model_B": 1}))
+    client = await connect(pump)
+    client.state.model_a = 1  # the option of the user says so
+    client.expect_models({"Model_A": 0, "Model_B": 0})
+    client._process_push(bytes.fromhex("14000000300000" "0000"))
+    assert (client.state.model_a, client.state.model_b) == (1, 0)
 
 
 async def test_power_off_ends_the_other_writes(connect, monkeypatch):

@@ -306,7 +306,8 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                     sent.update(call)
                 self._keep_model_choice(before, sent)
             except (GizwitsCloudError, HomeAssistantError) as err:
-                if text := await self._async_restore_run_mode(before.get("Mode"), sent):
+                stopped = isinstance(err.__cause__, MaxspectWriteStopped)
+                if text := await self._async_restore_run_mode(before.get("Mode"), sent, stopped):
                     raise HomeAssistantError(f"{str(err).rstrip('.')}.{text}") from err
                 raise
             finally:
@@ -356,10 +357,12 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             _LOGGER.error("Cloud control unavailable: credentials not configured")
             raise GizwitsCloudError("Cloud credentials not configured")
         await self._ensure_cloud_ready()
-        if self.client.turning_off and changes != {"Mode": MODE_OFF}:
-            raise HomeAssistantError("The pump is being turned off.")
-        if text := protection(self._pump_mode, changes):
-            raise HomeAssistantError(text)
+        if changes != {"Mode": MODE_OFF}:
+            now = await self._async_mode_before_cloud_write()
+            if self.client.turning_off:
+                raise HomeAssistantError("The pump is being turned off.")
+            if text := protection(now, changes):
+                raise HomeAssistantError(text)
         try:
             if only_mode:
                 await self.cloud.async_set_mode(mode, did=self._cloud_did)
@@ -382,8 +385,19 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         self.async_set_updated_data(state)
         return False
 
-    async def _async_restore_run_mode(self, before: int | None, sent: Mapping[str, Any]) -> str:
-        """A later step of a pump write failed: go back to the run mode from before. What to tell the user."""
+    async def _async_mode_before_cloud_write(self) -> int | None:
+        """A mode remembered from an earlier connection could start a pump that is off by now."""
+        if time.monotonic() < self._write_lock_until:
+            return self._pump_mode  # just sent from here, nobody else shows it yet
+        if (mode := self.client.live_mode) is not None:
+            return mode
+        return _mode_from_report(await self._async_cloud_attrs())
+
+    async def _async_restore_run_mode(self, before: int | None, sent: Mapping[str, Any], stopped: bool) -> str:
+        """A later step of a pump write failed: go back to the run mode from before. What to tell the user.
+
+        Not when the step was stopped because of a change made elsewhere: that one counts.
+        """
         mode = sent.get("Mode")
         if (
             self.device_type != DEVICE_TYPE_GYRE or mode == before
@@ -392,6 +406,8 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         ):
             return ""
         try:
+            if stopped:
+                raise HomeAssistantError
             await self._async_send({"Mode": before})
         except (GizwitsCloudError, HomeAssistantError):
             return f" The run mode of the pump is now {RUN_MODES[mode]}."

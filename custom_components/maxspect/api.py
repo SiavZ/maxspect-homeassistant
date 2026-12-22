@@ -91,11 +91,12 @@ class MaxspectWriteStopped(Exception):
 def protection(mode: int | None, values: Mapping[str, Any]) -> str | None:
     """Why `values` must not go to a pump in this mode, or None.
 
-    Off and feeding protect hands in the tank: only power on and resume end them. Power off always works.
+    Off and feeding protect hands in the tank: only power on and resume end them. Power off always works,
+    and power on also while the mode is not known.
     """
     if values == _POWER_OFF:
         return None
-    if mode is None:
+    if mode is None and values != {"Mode": MODE_ON}:
         return "The pump has not reported its mode yet. Try again in a moment."
     if mode == MODE_OFF and values != {"Mode": MODE_ON}:
         return "The pump is off. Turn it on first."
@@ -378,6 +379,11 @@ class MaxspectClient:
             self.connected and "Mode" in self._reported
             and time.monotonic() - self._last_traffic < HEARTBEAT_INTERVAL * 3
         )
+
+    @property
+    def live_mode(self) -> int | None:
+        """The mode the pump reported on the connection that is open now."""
+        return self._reported.get("Mode") if self.connected else None
 
     def set_update_callback(self, callback: Callable[[], None]) -> None:
         self._update_callback = callback
@@ -735,9 +741,11 @@ class MaxspectClient:
 
     def expect_models(self, values: Mapping[str, Any]) -> None:
         """Accept these models as the new ones when the pump reports them, however late."""
-        self._expected_models.update(
-            {name: value for name, value in values.items() if name in ("Model_A", "Model_B")}
-        )
+        # Both models are always sent. The one the pump already has is no choice made here.
+        self._expected_models.update({
+            name: value for name, value in values.items()
+            if name in ("Model_A", "Model_B") and self._state.generic_attrs.get(name) != value
+        })
 
     async def async_set_mode(self, mode: int) -> None:
         """Write the mode, then wait until the pump reports it."""
@@ -784,28 +792,32 @@ class MaxspectClient:
         # The first form is known to work for the mode. The app sends everything as command 0x0093
         # with a serial number.
         if set(self._unconfirmed) != {"Mode"}:
-            changed = [
-                name for name in self._unconfirmed
-                if name in before and self._reported.get(name, before[name]) != before[name]
-            ]
-            if changed:
-                raise MaxspectWriteStopped(
-                    f"{', '.join(changed)} was changed somewhere else at the same time. Nothing more was sent."
-                )
+            self._check_unchanged(before)
             self._write_serial += 1
             serial = struct.pack(">I", self._write_serial)
             await self._async_send(0x0093, serial + _write_payload(confirmable))
             if await self._async_confirmed():
                 return
+            self._check_unchanged(before)  # the caller may send it again through the cloud
         raise MaxspectConnectionError(
             f"The pump did not confirm the change of {', '.join(self._unconfirmed)}."
         )
+
+    def _check_unchanged(self, before: Mapping[str, Any]) -> None:
+        changed = [
+            name for name in self._unconfirmed
+            if name in before and self._reported.get(name, before[name]) != before[name]
+        ]
+        if changed:
+            raise MaxspectWriteStopped(
+                f"{', '.join(changed)} was changed somewhere else at the same time. Nothing more was sent."
+            )
 
     async def _async_check(self, values: Mapping[str, Any]) -> None:
         """Directly before a frame: look at the mode the pump reported on this very connection."""
         if values == _POWER_OFF:
             return
-        if "Mode" not in self._reported and not self.turning_off:
+        if "Mode" not in self._reported and not self.turning_off and protection(None, values):
             await self.async_request_status()
         if self.turning_off:
             raise MaxspectWriteStopped("The pump is being turned off.")

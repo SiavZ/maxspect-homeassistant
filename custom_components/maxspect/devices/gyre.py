@@ -23,6 +23,8 @@ RUN_MODES = {MODE_WATER_FLOW: "Water movement", MODE_PROGRAMMING: "User program"
 _MODELS = ("XF330CE", "XF350CE")
 # Seconds for the pump to end a feeding by itself before it is told to.
 _FEEDING_GRACE = 15
+# Seconds after which an end that was missed is dropped: the pump may be in a feeding started elsewhere.
+_FEEDING_MISSED = 600
 _CODES = {name: code for code, name in PATTERNS.items()}
 
 # The built-in schedules of the app, which has no names for them (ParseCoolDataUtil.java:577-1018).
@@ -75,8 +77,13 @@ def _plan_feeding_end(
 
 def _remember(attrs: Attrs) -> dict[str, Any]:
     """The feeding started here is over when the pump reports another mode."""
-    over = attrs.get("_feeding_until") and attrs.get("Mode", MODE_FEED) != MODE_FEED
-    return {"_feeding_until": 0} if over else {}
+    until = attrs.get("_feeding_until")
+    if until and (
+        attrs.get("Mode", MODE_FEED) != MODE_FEED
+        or dt_util.utcnow().timestamp() > until + _FEEDING_MISSED
+    ):
+        return {"_feeding_until": 0}
+    return {}
 
 
 def _check_editable(attrs: Attrs) -> None:
