@@ -374,7 +374,8 @@ def _start_demo(attrs: Attrs, data: dict[str, Any]) -> Changes:
     # One second of the demo is 8 minutes of the day.
     wanted = _demo((data["time"].hour * 60 + data["time"].minute) // 8, data["loop"])
     # The app offers loop and position only while a demo runs, so a plain start goes first.
-    return wanted if wanted == start or _demo_blocks(attrs) else [start, wanted]
+    same = wanted["quick_display"] == start["quick_display"]
+    return wanted if same or _demo_blocks(attrs) else [start, wanted]
 
 
 def _easy_setup(attrs: Attrs, data: dict[str, Any]) -> Changes:

@@ -1,6 +1,6 @@
 """L165 light. Expected bytes come from the app's code; the file and line are next to them."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 import random
 
 import pytest
@@ -315,6 +315,13 @@ def test_start_demo() -> None:
         assert act("start_demo", attrs | running, loop=True) == demo("01000300000000", 0)
     for over in ({"quick_display": SINGLE}, {"quick_display": STOP, "_preview_until": now + 60}):
         assert act("start_demo", attrs | over, loop=True) == [start, demo("01000300000000", 0)]
+
+
+def test_a_plain_demo_is_started_once(monkeypatch) -> None:
+    # The clock goes on between two looks at it
+    ticks = iter(NOW + timedelta(microseconds=n) for n in range(99))
+    monkeypatch.setattr(dt_util, "utcnow", lambda: next(ticks))
+    assert isinstance(act("start_demo", lamp(mode=1)), dict)
 
 
 @pytest.mark.parametrize(("reported", "seconds_left", "blocks"), [
