@@ -400,6 +400,35 @@ def test_stretch_a_day_that_ends_at_24() -> None:
     }
 
 
+def test_stretch_after_a_move_to_midnight() -> None:
+    # The day ends at 24:00, which is stored as 00:00 and sorts first. It is still the end: 14:00-22:00.
+    day = auto("2203" "010C000000000000000000" "0214000514320000005F64" "0316000000000000000000")
+    moved = act("adjust_schedule", lamp(auto=day), move=120)
+    assert moved == {
+        "auto": auto("2203" "0100000000000000000000" "020E000000000000000000" "0316000514320000005F64")
+    }
+    assert act("adjust_schedule", lamp(**moved), stretch=-120) == {
+        "auto": auto("2203" "010E000000000000000000" "0214180514320000005F64" "0316000000000000000000")
+    }
+    # The same dark point is the start of a day that ends dark
+    whole = auto("2D04" "0100000000000000000000" "0206000000000000000000" "030C000514320000005F64"
+                 "0414000000000000000000")
+    assert act("adjust_schedule", lamp(auto=whole), stretch=-120) == {
+        "auto": auto("2D04" "0100000000000000000000" "0205180000000000000000" "030A300514320000005F64"
+                     "0412000000000000000000")
+    }
+
+
+def test_the_same_point_twice_counts_once() -> None:
+    # Easy setup of the app stores the middle twice for a day of exactly 4 hours
+    twice = auto("2D04" "0106000000000000000000" "0208000514320000005F64" "0308000514320000005F64"
+                 "040A000000000000000000")
+    assert entity(Sensor, "schedule").read({"auto": twice}) == 3
+    assert act("adjust_schedule", lamp(auto=twice), move=30) == {
+        "auto": auto("2203" "01061E0000000000000000" "02081E0514320000005F64" "030A1E0000000000000000")
+    }
+
+
 def test_adjust_schedule_refusals() -> None:
     for change in (720, -711, -1439, 1439):
         refused(act, "adjust_schedule", lamp(auto=DAY), stretch=change)
@@ -410,7 +439,7 @@ def test_adjust_schedule_refusals() -> None:
     refused(act, "adjust_schedule", lamp(auto=late), stretch=7)
     one = auto("0C01" "0108000102030005000708")
     refused(act, "adjust_schedule", lamp(auto=one), stretch=10)
-    same = auto("1702" "0108000102030005000708" "0208000102030005000708")
+    same = auto("1702" "0108000102030005000708" "0208000102030005000709")
     for change in ({"stretch": 10}, {"move": 10}, {"brightness": 1}):
         refused(act, "adjust_schedule", lamp(auto=same), **change)
     full = bytes([9, 24]) + b"".join(bytes([n + 1, n, 0]) + bytes(8) for n in range(24))

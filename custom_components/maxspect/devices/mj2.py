@@ -137,7 +137,10 @@ def _points(attrs: Attrs, wrap: bool = True) -> Points | None:
         minute_of_day = hour * 60 + minute
         if minute > 59 or minute_of_day > _DAY or max(levels) > 100:
             return None
-        points.append((minute_of_day % _DAY if wrap else minute_of_day, levels))
+        point = (minute_of_day % _DAY if wrap else minute_of_day, levels)
+        # The app stores the noon point twice for a day of exactly 4 hours.
+        if point not in points:
+            points.append(point)
     return sorted(points)
 
 
@@ -353,6 +356,10 @@ def _stretch(points: Points, change: int) -> Points:
     """Make the time from the first to the last point longer or shorter, with at least 5 minutes between points."""
     if len(points) < 2:
         refuse("The schedule needs at least two time points for this.")
+    # From here the end of a day at midnight is stored as 00:00, which sorts first. It is the end, and not the
+    # start, when the light is still on before it and stays off after it.
+    if points[0][0] == 0 and not any(points[0][1] + points[1][1]) and any(points[-1][1]):
+        points = [*points[1:], (_DAY, points[0][1])]
     first = points[0][0]
     span = points[-1][0] - first
     new_span = span + change
