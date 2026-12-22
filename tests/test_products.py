@@ -340,6 +340,21 @@ async def test_hold_and_release(hass, cloud, freezer) -> None:
     assert coordinator.attrs["MODE"] == 0
 
 
+async def test_late_report_of_the_old_value_does_not_come_back(hass, cloud, freezer) -> None:
+    coordinator = await _setup(hass)
+    await coordinator.async_write(lambda a: {"MODE": 1, "channel_1": 5})
+    freezer.tick(3)
+    await _poll(hass, coordinator, cloud, temp=20.5)  # the cloud still has the old mode and level
+    assert coordinator.attrs["temp"] == 20.5
+    freezer.tick(21)
+    await coordinator.async_write(lambda a: {"MODE": a["MODE"], "channel_1": a["channel_1"], "pump": False})
+    assert _sent(cloud)[-1] == {"MODE": "auto", "channel_1": 5, "pump": False}
+    # What the lamp reports after the hold counts, for example a level it changed itself.
+    freezer.tick(21)
+    await _poll(hass, coordinator, cloud, channel_1=7)
+    assert (coordinator.attrs["MODE"], coordinator.attrs["channel_1"]) == (0, 7)
+
+
 async def test_a_press_is_not_held(hass, cloud) -> None:
     coordinator = await _setup(hass)
     await _poll(hass, coordinator, cloud, toggle=0)
@@ -469,12 +484,15 @@ async def test_a_write_that_ends_after_unload_leaves_the_store_alone(hass, cloud
     save.assert_not_called()
 
 
-async def test_poll_request_is_decided_after_a_write_on_its_way(hass, cloud) -> None:
+@pytest.mark.parametrize("answer", [None, GizwitsCloudError("The answer got lost")])
+async def test_no_poll_request_while_a_write_is_on_its_way(hass, cloud, answer) -> None:
     coordinator = await _setup(hass)
     arrived = asyncio.Event()
 
     async def _slow(*args, **kwargs):
         await arrived.wait()
+        if answer:
+            raise answer
 
     cloud.async_set_attrs.side_effect = _slow
     write = hass.async_create_task(coordinator.async_set_power(False))
@@ -484,7 +502,7 @@ async def test_poll_request_is_decided_after_a_write_on_its_way(hass, cloud) -> 
         await asyncio.sleep(0)
     assert coordinator.client.state.generic_attrs["MODE"] == "auto" and not write.done()
     arrived.set()
-    await asyncio.gather(write, poll)
+    await asyncio.gather(write, poll, return_exceptions=True)
     assert _sent(cloud) == [{"MODE": "shutDown"}]
 
 

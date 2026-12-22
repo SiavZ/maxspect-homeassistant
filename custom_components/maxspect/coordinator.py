@@ -270,8 +270,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         super().async_update_listeners()
 
     def _rebuild_attrs(self) -> None:
-        now = time.monotonic()
-        self._held = {name: held for name, held in self._held.items() if held[1] > now}
+        self._end_holds({})
         self.attrs = {
             **decode(self.product, self._raw_attrs()),
             **{name: value for name, (value, _) in self._held.items()},
@@ -288,10 +287,12 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             self._save_soon()
 
     def _end_holds(self, reported: Mapping[str, Any]) -> None:
-        """A report that agrees with a sent value ends its hold."""
-        for name in self._held.keys() & reported.keys():
-            if decode_value(self.product, name, reported[name]) == self._held[name][0]:
-                del self._held[name]
+        """A hold ends after some seconds, or with a report that agrees with the sent value."""
+        now = time.monotonic()
+        self._held = {
+            name: (value, until) for name, (value, until) in self._held.items()
+            if until > now and (name not in reported or decode_value(self.product, name, reported[name]) != value)
+        }
 
     async def async_write(self, build: Callable[[Attrs], Changes | None]) -> None:
         """Send what `build` makes of the newest known values, one write at a time."""
@@ -386,14 +387,19 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         if not reported:
             raise UpdateFailed("The cloud has no values of this device yet")
         self._end_holds(reported)
-        self.client.state.generic_attrs.update(reported)
+        # A late report of the old value must not come back when the hold ends.
+        self.client.state.generic_attrs.update(
+            {name: value for name, value in reported.items() if name not in self._held}
+        )
         self._rebuild_attrs()
 
         if not self.online:
             return
         try:
             await self._async_sync_clock()
-            await self._async_request(self.product.poll)
+            # After a write on its way, also one whose answer gets lost, the next poll decides.
+            if not self._control_lock.locked():
+                await self._async_request(self.product.poll)
         except (GizwitsCloudError, HomeAssistantError) as err:
             _LOGGER.warning("Request to the device failed: %s", err)
 
