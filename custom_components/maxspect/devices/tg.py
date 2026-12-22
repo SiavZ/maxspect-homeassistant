@@ -67,10 +67,10 @@ def _need_blob(attrs: Attrs, name: str) -> bytearray:
     return bytearray(data)
 
 
-def _on_step(value: float, step: float = 1) -> float:
-    if value % step:
-        refuse(f"Use steps of {step}.")
-    return value
+def _whole(value: float) -> int:
+    if value % 1:
+        refuse("Use steps of 1.")
+    return int(value)
 
 
 # Run mode
@@ -89,6 +89,8 @@ def _set_run_mode(attrs: Attrs, option: str) -> Changes:
     if mode == _WATER_CHANGE:
         _need_normal(attrs)
     if mode == _FEEDING:
+        if attrs.get("_polling_off"):
+            refuse("Home Assistant ends the feeding, and for that it must poll. Turn on polling for this device first.")
         duration = _need_blob(attrs, "Manual_Feed")[1]
         if not 1 <= duration <= 72:
             refuse("Set the feeding duration first.")
@@ -169,7 +171,7 @@ def _pump_level(key: str, label: str, name: str) -> Number:
         # Without a valid level the pump cannot be turned on, so then it can be set while off.
         if not on and 1 <= level <= 10:
             refuse(f"{label.removesuffix(' level')} is off. Turn it on first.")
-        return {name: bytes([on > 0, int(_on_step(value))])}
+        return {name: bytes([on > 0, _whole(value)])}
 
     return Number(
         key=key,
@@ -275,7 +277,8 @@ def _preset(key: str, label: str, waves: list[int], high: float) -> Button:
 def _alarm(key: str, label: str, name: str, low: float, high: float) -> Number:
     def write(attrs: Attrs, value: float) -> Changes:
         _need_normal(attrs)
-        return {name: float(_on_step(value, 0.5))}
+        # The nearest step: a value in °F, for example 82.4, is never exactly one.
+        return {name: round(value * 2) / 2}
 
     return Number(
         key=key,
@@ -541,7 +544,7 @@ PRODUCT = Product(
             native_step=1,
             exists=_has_4_7,
             read=lambda attrs: times[1] // 60 if (times := _lamp_times(attrs)) else None,
-            write=lambda attrs, value: _set_lamp_times(attrs, duration=int(_on_step(value)) * 60),
+            write=lambda attrs, value: _set_lamp_times(attrs, duration=_whole(value) * 60),
         ),
         # Main tank and sump tank.
         Sensor(

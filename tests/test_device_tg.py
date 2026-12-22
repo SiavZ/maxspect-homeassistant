@@ -98,6 +98,8 @@ def test_keys_are_unique() -> None:
              "Level_Main_Pump": bytes([1, 9]), "Temp_Low_Alert_05": 23.0, "Temp_High_Alert_05": 26.0},
         ),
         ("high_temperature_alarm", {}, 28.5, {"Temp_High_Alert_05": 28.5}),  # SA:95
+        ("high_temperature_alarm", {}, (82.4 - 32) / 1.8, {"Temp_High_Alert_05": 28.0}),  # as HA converts °F
+        ("high_temperature_alarm", {}, (82 - 32) / 1.8, {"Temp_High_Alert_05": 28.0}),
         ("low_temperature_alarm", {}, 20.0, {"Temp_Low_Alert_05": 20.0}),  # SA:106
         ("child_lock", {"Mode_Run": 1}, True, {"Switch_Child_Lock": True}),  # NG:927
         # SA:145-174; the tones are allowed in every mode
@@ -168,7 +170,7 @@ def test_every_write_is_gated_or_free() -> None:
         ("main_pump_level", {}, 5.5),
         ("skimmer", {"Maunal_Skimmer": None}, True),
         ("skimmer_level", {"Maunal_Skimmer": bytes([0, 4])}, 5.0),
-        ("high_temperature_alarm", {}, 28.3),
+        ("run_mode", {"_polling_off": True}, "Feeding"),
         ("refugium_light", {"bak11": None}, {"on": False}),
         ("refugium_light", lamp("0309001200"), {"on": True}),
         ("refugium_light", lamp("0118001200"), {"on": True}),
