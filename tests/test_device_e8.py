@@ -1,6 +1,6 @@
 """E8 light. Expected values come from the decompiled app; the source is next to each one."""
 
-from datetime import datetime, time
+from datetime import UTC, datetime, time
 import random
 
 import pytest
@@ -34,6 +34,14 @@ SAVING = "00 05 50 16 00 06 00 0E 3C 09"
 MOON = "01 00 01 00 03 1A 07"
 RGB = bytes((4, 0x0C, 0, 50, 100, 0, 1, 255, 255, 255, *range(100, 124), 254, 0, 0))
 BK9 = bytes((2, 1, *range(2, 100)))
+NOW = datetime(2026, 12, 22, 12, tzinfo=UTC)
+END = NOW.timestamp() + 180  # a whole day at 8 minutes a second
+LOOP = bytes((2, 0, 0))
+
+
+@pytest.fixture(autouse=True)
+def _frozen(monkeypatch) -> None:
+    monkeypatch.setattr(e8.dt_util, "utcnow", lambda: NOW)
 
 
 def lamp(mode: int = 1, **more) -> dict:
@@ -123,11 +131,6 @@ WRITES = [
     # SetE8AdaptModeDialog.java:607-610
     (Number, "acclimation_days", lamp(energy_saving=bytes(10)), 30.0, {"energy_saving": saving("00 00 00 00 00 00 00 1E")}),
     (Number, "acclimation_brightness", lamp(), 90.0, {"energy_saving": saving("00 05 50 16 00 06 00 0E 5A 09")}),
-    # E8AutoPowerActivity.java:2215, 2250-2309; GosE8ControlActivity.java:2917
-    (Select, "demo", lamp(), "Once", {"quick_display": bytes((1, 0, 0))}),
-    (Select, "demo", lamp(), "Loop", [{"quick_display": bytes((1, 0, 0))}, {"quick_display": bytes((2, 0, 0))}]),
-    (Select, "demo", lamp(quick_display=bytes((2, 14, 32))), "Off", {"quick_display": bytes((0, 14, 32))}),
-    (Select, "demo", lamp(quick_display=None), "Off", {"quick_display": bytes(3)}),
 ]
 
 
@@ -151,7 +154,6 @@ MODE_NEEDED = [
     (Time, "power_saving_end", time(20), {1}),
     (Number, "acclimation_days", 10, {1}),
     (Number, "acclimation_brightness", 70, {1}),
-    (Select, "demo", "Once", {1}),
     (Select, "photo_lighting", "LPS", {3}),
     (Switch, "photo_auto_return", True, {3}),
     (Select, "mode", "Auto", {0, 1, 3, 4}),
@@ -164,7 +166,7 @@ def test_write_needs_the_mode_of_the_app(kind, key, value, modes) -> None:
     for mode in (None, 0, 1, 2, 3, 4):
         if mode in modes:
             assert write(kind, key, lamp(mode), value)
-            refused(write, kind, key, lamp(mode, quick_display=bytes((1, 0, 0))), value)
+            refused(write, kind, key, lamp(mode, quick_display=LOOP), value)
         else:
             refused(write, kind, key, lamp(mode), value)
 
@@ -184,7 +186,6 @@ REFUSED = [
     (Number, "channel_1", lamp(0), 101),
     (Select, "fan_speed", lamp(BK9=None), "Low"),
     (Select, "fan_speed", lamp(BK9=BK9[:99]), "Low"),
-    (Select, "demo", lamp(2), "Off"),
     (Select, "photo_lighting", lamp(3), "Custom"),
     (Switch, "moon", lamp(moon=None), True),
     (Switch, "moon", lamp(moon=True), True),  # old firmware: one bit
@@ -213,6 +214,7 @@ REFUSED = [
     (Select, "programme", lamp(energy_saving=bytes(10)), "Acclimation"),
     (Select, "programme", lamp(energy_saving=saving("00 00 00 00 00 00 00 1F 3C")), "Acclimation"),
     (Select, "programme", lamp(energy_saving=saving("00 00 00 00 00 00 00 0E 31")), "Acclimation"),
+    (Select, "programme", lamp(energy_saving=saving("00 00 00 00 00 00 00 0E 5B")), "Acclimation"),
     (Number, "power_saving_ratio", lamp(), 7),
     (Number, "power_saving_ratio", lamp(), 35),
     (Number, "acclimation_brightness", lamp(), 95),
@@ -236,7 +238,7 @@ def test_refused(kind, key, attrs, value) -> None:
 
 def test_power() -> None:
     """GosE8ControlActivity.java:3767-3782."""
-    for attrs in ({}, lamp(2), lamp(3), lamp(1, quick_display=bytes((2, 0, 0)))):
+    for attrs in ({}, lamp(2), lamp(3), lamp(quick_display=bytes((1, 9, 0)))):
         assert PRODUCT.power(attrs, False) == {"MODE": 2}
     assert PRODUCT.power({}, True) == {"MODE": 0}
     assert PRODUCT.power({"MODE": 2, "_last_mode": 1}, True) == {"MODE": 1}
@@ -247,6 +249,7 @@ def test_power() -> None:
 
 def test_remember() -> None:
     assert PRODUCT.remember(lamp(1)) == {"_last_mode": 1, "_mood": 4}
+    assert PRODUCT.remember(lamp(1, RGB=b"\2" + RGB[1:]))["_mood"] == 2
     assert PRODUCT.remember(lamp(2, RGB=bytes(37))) == PRODUCT.remember({}) == {}
 
 
@@ -256,15 +259,63 @@ def test_clock() -> None:
     assert write(Button, "sync_time", {}, None)["time"][0] == 1
 
 
-def test_a_single_demo_is_stopped_at_its_end() -> None:
-    """E8AutoPowerActivity.java:4440 stops at the end, 892: 180 steps of about a second for a day."""
-    delay, stop = PRODUCT.follow_up({}, {"quick_display": bytes((1, 12, 0))})
-    assert delay == 90
-    assert stop(lamp(quick_display=bytes((1, 12, 0)))) == {"quick_display": bytes((0, 12, 0))}
-    for later in (bytes((2, 0, 0)), bytes(3), None):
-        assert stop(lamp(quick_display=later)) is None
-    for sent in ({"quick_display": bytes((2, 0, 0))}, {"quick_display": bytes(3)}, {"MODE": 1}):
-        assert PRODUCT.follow_up({}, sent) is None
+def demo(text: str, until: float = 0) -> dict:
+    return {"quick_display": bytes.fromhex(text), "_demo_until": until}
+
+
+def test_start_demo() -> None:
+    """E8AutoPowerActivity.java:2215 play, 2250-2309 loop, 892-933 position: the last two only while it runs."""
+    start = demo("01 00 00", END)
+    later = demo("01 0E 20", NOW.timestamp() + 71)  # 568 minutes of the day are left
+    for attrs in (lamp(), lamp(quick_display=None)):
+        assert write(Select, "demo", attrs, "Once") == act("start_demo", attrs) == start
+        assert write(Select, "demo", attrs, "Loop") == [start, demo("02 00 00")]
+        assert act("start_demo", attrs, time="14:32") == [start, later]
+        assert act("start_demo", attrs, time="14:32", loop=True) == [start, demo("02 0E 20")]
+    for running in (demo("01 00 00", END), demo("01 00 00"), demo("02 09 00")):
+        attrs = lamp(**running)
+        assert write(Select, "demo", attrs, "Once") == start
+        assert write(Select, "demo", attrs, "Loop") == demo("02 00 00")
+        assert act("start_demo", attrs, time="14:32") == later
+
+
+def test_start_demo_refused() -> None:
+    for mode in (None, 0, 2, 3, 4):
+        refused(act, "start_demo", lamp(mode))
+    # E8AutoPowerActivity.java:2207: nothing without time points
+    for auto in (None, bytes(266), schedule((24, 5, 0))):
+        refused(act, "start_demo", lamp(auto=auto))
+        refused(write, Select, "demo", lamp(auto=auto), "Once")
+
+
+def test_stop_demo_always_works() -> None:
+    """GosE8ControlActivity.java:2917."""
+    for mode in (None, 0, 1, 2, 3, 4):
+        assert write(Select, "demo", lamp(mode, **demo("02 0E 20", END)), "Off") == demo("00 0E 20")
+    assert write(Select, "demo", {}, "Off") == demo("00 00 00")
+
+
+@pytest.mark.parametrize(
+    ("raw", "left", "runs"),
+    [
+        ("02 00 00", None, True), ("02 00 00", 0, True),
+        ("01 00 00", 1, True), ("01 00 00", 0, False),
+        ("01 00 00", None, False),  # started on the phone
+        ("00 00 00", 1, False),  # stopped on the phone
+        (None, 1, True), (None, None, False),
+    ],
+)
+def test_what_a_demo_blocks(raw, left, runs) -> None:
+    attrs = lamp(
+        quick_display=raw and bytes.fromhex(raw), _demo_until=None if left is None else NOW.timestamp() + left
+    )
+    off = PRODUCT.power(attrs, False)
+    if runs:
+        refused(write, Switch, "moon", attrs, False)
+        assert off == [{"MODE": 2, "_demo_until": 0}, demo("00 00 00")]
+    else:
+        assert write(Switch, "moon", attrs, False)
+        assert off == {"MODE": 2}
 
 
 # --- Mood light -------------------------------------------------------------------------------
@@ -379,7 +430,10 @@ def test_schedule_read() -> None:
     sensor = entity(Sensor, "schedule")
     assert (sensor.read({}), sensor.extra({})) == (None, {})
     assert sensor.read({"auto": bytes(266)}) == 0  # DataDecodeUtil.java:162
-    assert sensor.read({"auto": schedule((24, 0, 0))}) is None
+    # E8AutoPowerActivity.java:2144-2151 can store 24:00, which is midnight.
+    attrs = {"auto": schedule((0, 0, 0), (8, 0, 80), (24, 0, 0))}
+    assert (sensor.read(attrs), sensor.extra(attrs)["points"][0]["time"]) == (2, "00:00")
+    assert sensor.read({"auto": schedule((24, 1, 0))}) is None
     assert sensor.read({"auto": schedule((1, 60, 0))}) is None
     assert sensor.read({"auto": schedule((1, 0, 101))}) is None
     assert sensor.read({"auto": b"\xff\x19" + bytes(264)}) is None
@@ -411,9 +465,13 @@ def test_adjust_schedule(change, points) -> None:
 def test_adjust_schedule_refused() -> None:
     refused(act, "adjust_schedule", lamp())
     refused(act, "adjust_schedule", lamp(), brightness=5, move=5)
-    for auto in (None, bytes(266), schedule((24, 0, 0))):
+    for auto in (None, bytes(266), schedule((24, 5, 0))):
         refused(act, "adjust_schedule", lamp(auto=auto), brightness=5)
     refused(act, "adjust_schedule", lamp(auto=schedule((6, 0, 0))), stretch=60)
+    late = schedule((0, 0, 0), (8, 0, 80), (16, 0, 80), (24, 0, 0))
+    assert act("adjust_schedule", lamp(auto=late), brightness=5) == {
+        "auto": schedule((0, 0, 0), (8, 0, 85), (16, 0, 85))
+    }
     # Two points would end at the same time.
     tight = schedule((0, 0, 1), (0, 5, 1), (0, 10, 1), (0, 15, 1), (0, 20, 1))
     refused(act, "adjust_schedule", lamp(auto=tight), stretch=60)
@@ -442,6 +500,9 @@ def test_easy_setup() -> None:
     refused(day, "06:00", "09:55")
     refused(day, "06:00", "06:00")
     refused(day, "06:00", "18:00", energy_saving=ON_CLOUD)
+    for programme in (ON_CLOUD, None):
+        attrs = lamp(energy_saving=programme)
+        assert act("easy_setup", attrs, mode="manual", species="lps")["MODE"] == 0
 
 
 @pytest.mark.parametrize(
@@ -499,26 +560,21 @@ def test_adjust_brightness(change, sent) -> None:
     assert act("adjust_brightness", lamp(0), brightness=change) == {"channel_all": bytes.fromhex(sent)}
 
 
-def test_photo_light_and_demo_actions() -> None:
-    """SetPhotoCustomDialog.java:971; E8AutoPowerActivity.java:892-933."""
+def test_set_photo_light() -> None:
+    """SetPhotoCustomDialog.java:971."""
     assert act("set_photo_light", lamp(3), values=list(range(8))) == {"photo_lighting": bytes(range(8))}
     for values in ([1] * 7, [1] * 9, [101] * 8, [-1] * 8):
         with pytest.raises(vol.Invalid):
             act("set_photo_light", lamp(3), values=values)
-    assert act("start_demo", lamp()) == {"quick_display": bytes((1, 0, 0))}
-    assert act("start_demo", lamp(), loop=True, time="14:32") == [
-        {"quick_display": bytes((1, 14, 32))}, {"quick_display": bytes((2, 14, 32))}
-    ]
 
 
 ACTIONS = [
     ("set_schedule", {"points": [{"time": "01:00", "level": 5}]}, {1}, True),
     ("adjust_schedule", {"move": 5}, {1}, True),
-    ("easy_setup", {"mode": "manual", "species": "sps"}, {0, 1}, True),
+    ("easy_setup", {"mode": "auto", "species": "sps"}, {0, 1}, True),
     ("set_cloud_pattern", {"region": "Bali", "season": "Spring"}, {1}, False),
     ("adjust_brightness", {"brightness": 5}, {0}, False),
     ("set_photo_light", {"values": [5] * 8}, {3}, False),
-    ("start_demo", {}, {1}, False),
 ]
 
 
@@ -527,7 +583,7 @@ def test_action_needs_the_mode_of_the_app(name, data, modes, blocked_by_cloud) -
     for mode in (None, 0, 1, 2, 3, 4):
         if mode in modes:
             assert act(name, lamp(mode), **data)
-            refused(act, name, lamp(mode, quick_display=bytes((2, 0, 0))), **data)
+            refused(act, name, lamp(mode, quick_display=LOOP), **data)
             if blocked_by_cloud:  # E8AutoFragment.java:4175-4195, 4490, 4558
                 refused(act, name, lamp(mode, energy_saving=ON_CLOUD), **data)
                 refused(act, name, lamp(mode, energy_saving=None), **data)
@@ -536,7 +592,7 @@ def test_action_needs_the_mode_of_the_app(name, data, modes, blocked_by_cloud) -
 
 
 def test_every_action_is_covered() -> None:
-    assert {name for name, *_ in ACTIONS} == set(PRODUCT.actions)
+    assert {name for name, *_ in ACTIONS} | {"start_demo"} == set(PRODUCT.actions)
 
 
 # --- Reads ------------------------------------------------------------------------------------
@@ -623,7 +679,27 @@ def test_no_read_raises_on_random_bytes() -> None:
             item.read(attrs), item.usable(attrs), item.exists(attrs)
             if item.extra:
                 item.extra(attrs)
-        PRODUCT.info(attrs), PRODUCT.remember(attrs), PRODUCT.is_on(attrs), PRODUCT.follow_up(attrs, attrs)
+        PRODUCT.info(attrs), PRODUCT.remember(attrs), PRODUCT.is_on(attrs)
+
+
+def test_types_of_the_live_schema() -> None:
+    """Live schema of product 53a6a71bb6164ee1a0c230b01d20c03e. All other names in use are uint8."""
+    assert PRODUCT.blobs == {
+        "auto": 266, "energy_saving": 10, "moon": 7, "RGB": 37, "BK9": 100, "quick_display": 3,
+        "photo_lighting": 8, "channel_all": 3, "time": 7, "serial_number": 10, "FW_Version": 8,
+    }
+    assert PRODUCT.bools == {"jump_btn", "RGB_btn", "angle_sensor", "identification", "BK1", "BK2"}
+    assert PRODUCT.enums == {
+        "MODE": ("manual", "auto", "shutDown", "photograph", "clouds", "night", "boot", "bk1", "bk2", "bk3")
+    }
+    assert not (PRODUCT.floats or PRODUCT.texts)
+
+
+def test_channel_names() -> None:
+    """Order in e8_record_manual_layout.xml:42-322, texts in values-en/strings.xml."""
+    assert [entity(Number, name).name for name in CHANNELS] == [
+        "Purple", "Deep Blue", "Blue", "Cyan", "Green", "Cool white", "White", "Red"
+    ]
 
 
 def test_product_is_consistent() -> None:

@@ -138,9 +138,10 @@ def _points(attrs: Attrs) -> Points | None:
     points: Points = []
     for start in range(3, 3 + 11 * raw[1], 11):
         hour, minute, *levels = raw[start : start + 10]
-        if hour > 23 or minute > 59 or max(levels) > 100:
+        # The app can store 24:00, which is midnight.
+        if minute > 59 or hour * 60 + minute > DAY or max(levels) > 100:
             return None
-        point = (hour * 60 + minute, levels)
+        point = ((hour * 60 + minute) % DAY, levels)
         # The app stores the noon point twice for a day of exactly 4 hours.
         if point not in points:
             points.append(point)
@@ -254,15 +255,19 @@ def _moon_fixed(attrs: Attrs) -> bool:
 # Checks before a write
 
 
-def _ready(attrs: Attrs, *modes: int, stop_demo: bool = False) -> None:
+def _demo_runs(attrs: Attrs) -> bool:
+    """The lamp reports a loop, or a single run started from here is not over yet."""
+    state = (_raw(attrs, "quick_display") or b"\1")[0]
+    return state == 2 or state != 0 and (attrs.get("_demo_until") or 0) > dt_util.utcnow().timestamp()
+
+
+def _ready(attrs: Attrs, *modes: int, during_demo: bool = False) -> None:
     mode = attrs.get("MODE")
     if mode is None:
         refuse("The mode of the lamp is not known yet. Try again later.")
     if mode == OFF:
         refuse("The lamp is off. Turn it on first.")
-    if stop_demo:
-        return
-    if (_raw(attrs, "quick_display") or b"\0")[0]:
+    if not during_demo and _demo_runs(attrs):
         refuse("The schedule demo is running. Stop it first.")
     if modes and mode not in modes:
         names = " or ".join(MODES[item] for item in modes)
@@ -385,11 +390,11 @@ def _adjust_schedule(attrs: Attrs, data: dict[str, Any]) -> Changes:
 
 def _easy_setup(attrs: Attrs, data: dict[str, Any]) -> Changes:
     _ready(attrs, MANUAL, AUTO)
-    _no_cloud(attrs)
     top = SPECIES[data["species"]]
     tc = _tc(attrs, data)
     if data["mode"] == "manual":
         return {"MODE": MANUAL, "Tc": tc, **dict.fromkeys(CHANNELS, top)}
+    _no_cloud(attrs)
     schedule = _day(data["sunrise"], data["sunset"], top * 4 // 5, top, 4)
     return {"MODE": AUTO, "Tc": tc, "auto": schedule}
 
@@ -417,7 +422,7 @@ def _set_cloud_pattern(attrs: Attrs, data: dict[str, Any]) -> Changes:
 
 def _power(attrs: Attrs, on: bool) -> Changes:
     if not on:
-        return {"MODE": OFF}
+        return [{"MODE": OFF, "_demo_until": 0}, _stop_demo(attrs)] if _demo_runs(attrs) else {"MODE": OFF}
     if attrs.get("MODE") in (MANUAL, AUTO, PHOTO):
         return {"MODE": attrs["MODE"]}
     last = attrs.get("_last_mode")
@@ -553,33 +558,33 @@ def _saving_hour(index: int) -> Callable[[time], dict[int, int]]:
     return change
 
 
+def _stop_demo(attrs: Attrs) -> dict[str, Any]:
+    return {"quick_display": _put(_raw(attrs, "quick_display") or bytes(3), {0: 0}), "_demo_until": 0}
+
+
 def _set_demo(attrs: Attrs, option: str) -> Changes:
     if _choice(DEMO, option) == "Off":
-        _ready(attrs, stop_demo=True)
-        return {"quick_display": _put(_raw(attrs, "quick_display") or bytes(3), {0: 0})}
+        return _stop_demo(attrs)
     return _start_demo(attrs, {"loop": option == "Loop", "time": time(0)})
 
 
+def _demo(state: int, hour: int, minute: int) -> dict[str, Any]:
+    # A whole day takes 180 seconds. A loop has no end.
+    seconds = (DAY - hour * 60 - minute) / 8
+    until = dt_util.utcnow().timestamp() + seconds if state == 1 else 0
+    return {"quick_display": bytes((state, hour, minute)), "_demo_until": until}
+
+
 def _start_demo(attrs: Attrs, data: dict[str, Any]) -> Changes:
-    _ready(attrs, AUTO)
-    position = (data["time"].hour, data["time"].minute)
-    play = {"quick_display": bytes((1, *position))}
-    # The app starts a loop only from a running demo.
-    return [play, {"quick_display": bytes((2, *position))}] if data["loop"] else play
-
-
-def _end_demo(attrs: Attrs, sent: dict[str, Any]) -> tuple[float, Callable[[Attrs], Changes | None]] | None:
-    """The app ends a single run with a stop (E8AutoPowerActivity.java:4440)."""
-    raw = _raw(sent, "quick_display")
-    if raw is None or raw[0] != 1:
-        return None
-
-    def stop(attrs: Attrs) -> Changes | None:
-        now = _raw(attrs, "quick_display")
-        return {"quick_display": _put(now, {0: 0})} if now and now[0] == 1 else None
-
-    # A whole day takes 180 seconds.
-    return (DAY - raw[1] * 60 - raw[2]) / 8, stop
+    _ready(attrs, AUTO, during_demo=True)
+    if not _points(attrs):
+        refuse("The demo needs a schedule, and the lamp has not reported one. Set a schedule first.")
+    start = _demo(1, 0, 0)
+    wanted = _demo(2 if data["loop"] else 1, data["time"].hour, data["time"].minute)
+    # The app offers loop and position only while a demo runs.
+    if (_raw(attrs, "quick_display") or b"\0")[0] or wanted["quick_display"] == start["quick_display"]:
+        return wanted
+    return [start, wanted]
 
 
 def _set_photo_light(attrs: Attrs, levels: list[int] | bytes) -> Changes:
@@ -832,5 +837,4 @@ PRODUCT = Product(
     info=_info,
     clock=_clock,
     remember=_remember,
-    follow_up=_end_demo,
 )
