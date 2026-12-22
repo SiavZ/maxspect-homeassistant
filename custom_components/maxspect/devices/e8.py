@@ -255,7 +255,7 @@ def _moon_fixed(attrs: Attrs) -> bool:
 # Checks before a write
 
 
-def _demo_runs(attrs: Attrs) -> bool:
+def _demo_blocks(attrs: Attrs) -> bool:
     """The lamp reports a loop, or a single run started from here is not over yet."""
     state = (_raw(attrs, "quick_display") or b"\1")[0]
     return state == 2 or state != 0 and (attrs.get("_demo_until") or 0) > dt_util.utcnow().timestamp()
@@ -267,7 +267,7 @@ def _ready(attrs: Attrs, *modes: int, during_demo: bool = False) -> None:
         refuse("The mode of the lamp is not known yet. Try again later.")
     if mode == OFF:
         refuse("The lamp is off. Turn it on first.")
-    if not during_demo and _demo_runs(attrs):
+    if not during_demo and _demo_blocks(attrs):
         refuse("The schedule demo is running. Stop it first.")
     if modes and mode not in modes:
         names = " or ".join(MODES[item] for item in modes)
@@ -422,7 +422,7 @@ def _set_cloud_pattern(attrs: Attrs, data: dict[str, Any]) -> Changes:
 
 def _power(attrs: Attrs, on: bool) -> Changes:
     if not on:
-        return [{"MODE": OFF, "_demo_until": 0}, _stop_demo(attrs)] if _demo_runs(attrs) else {"MODE": OFF}
+        return [{"MODE": OFF, "_demo_until": 0}, _stop_demo(attrs)] if _demo_blocks(attrs) else {"MODE": OFF}
     if attrs.get("MODE") in (MANUAL, AUTO, PHOTO):
         return {"MODE": attrs["MODE"]}
     last = attrs.get("_last_mode")
@@ -582,7 +582,7 @@ def _start_demo(attrs: Attrs, data: dict[str, Any]) -> Changes:
     start = _demo(1, 0, 0)
     wanted = _demo(2 if data["loop"] else 1, data["time"].hour, data["time"].minute)
     # The app offers loop and position only while a demo runs.
-    if (_raw(attrs, "quick_display") or b"\0")[0] or wanted["quick_display"] == start["quick_display"]:
+    if _demo_blocks(attrs) or wanted["quick_display"] == start["quick_display"]:
         return wanted
     return [start, wanted]
 

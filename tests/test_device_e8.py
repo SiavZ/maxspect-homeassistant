@@ -267,12 +267,13 @@ def test_start_demo() -> None:
     """E8AutoPowerActivity.java:2215 play, 2250-2309 loop, 892-933 position: the last two only while it runs."""
     start = demo("01 00 00", END)
     later = demo("01 0E 20", NOW.timestamp() + 71)  # 568 minutes of the day are left
-    for attrs in (lamp(), lamp(quick_display=None)):
+    # The lamp may report a single run for ever, so an old 01 does not count as a running demo.
+    for attrs in (lamp(), lamp(quick_display=None), lamp(**demo("01 09 00")), lamp(**demo("01 09 00", END - 180))):
         assert write(Select, "demo", attrs, "Once") == act("start_demo", attrs) == start
         assert write(Select, "demo", attrs, "Loop") == [start, demo("02 00 00")]
         assert act("start_demo", attrs, time="14:32") == [start, later]
         assert act("start_demo", attrs, time="14:32", loop=True) == [start, demo("02 0E 20")]
-    for running in (demo("01 00 00", END), demo("01 00 00"), demo("02 09 00")):
+    for running in (demo("01 00 00", END), demo("02 09 00")):
         attrs = lamp(**running)
         assert write(Select, "demo", attrs, "Once") == start
         assert write(Select, "demo", attrs, "Loop") == demo("02 00 00")
