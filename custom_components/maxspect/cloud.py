@@ -31,6 +31,8 @@ REGION_URLS: dict[str, str] = {
 # Token refresh buffer — refresh 5 minutes before actual expiry
 _TOKEN_REFRESH_BUFFER = 300
 _DEFAULT_TOKEN_LIFETIME = 7200
+# How long a refused password is not sent again. A new login or a reload makes a new client.
+_REFUSED_PAUSE = 15 * 60
 _TIMEOUT = aiohttp.ClientTimeout(total=15)
 _PAGE_SIZE = 20
 
@@ -76,7 +78,8 @@ class GizwitsCloudClient:
         self._token: str | None = None
         self._token_expiry: float = 0
         self._token_lock = asyncio.Lock()
-        self._refused: GizwitsCloudAuthError | None = None
+        self._refused = ""
+        self._refused_until: float = 0
         self._did: str | None = None
 
     @property
@@ -175,6 +178,8 @@ class GizwitsCloudClient:
 
     async def async_login(self) -> None:
         """Log in and obtain a user token."""
+        if time.monotonic() < self._refused_until:
+            raise GizwitsCloudAuthError(self._refused)
         try:
             data = await self._send(
                 "POST", "/app/login",
@@ -182,10 +187,9 @@ class GizwitsCloudClient:
             )
         except GizwitsCloudError as err:
             if err.code in _WRONG_LOGIN:
-                self._refused = GizwitsCloudAuthError(
-                    f"Wrong user, password or region (error {err.code})."
-                )
-                raise self._refused from err
+                self._refused = f"Wrong user, password or region (error {err.code})."
+                self._refused_until = time.monotonic() + _REFUSED_PAUSE
+                raise GizwitsCloudAuthError(self._refused) from err
             raise
         if not data.get("token"):
             raise GizwitsCloudError("The cloud gave no login token.")
@@ -203,16 +207,12 @@ class GizwitsCloudClient:
 
     async def _valid_token(self, rejected: str | None = None) -> str:
         """Return a token, after a new login if it is missing, old or the rejected one."""
-        refused = self._refused
         async with self._token_lock:
             if (
                 not self._token
                 or self._token == rejected
                 or time.time() >= self._token_expiry - _TOKEN_REFRESH_BUFFER
             ):
-                if self._refused is not refused:
-                    # Refused while this call waited: do not send the same password again.
-                    raise GizwitsCloudAuthError(str(self._refused)) from self._refused
                 await self.async_login()
             return self._token
 
