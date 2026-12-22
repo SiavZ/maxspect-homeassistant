@@ -184,6 +184,8 @@ def mock_lan_client() -> MagicMock:
     client.async_validate_connection = AsyncMock()
     client.async_request_status = AsyncMock(return_value=client.state)
     client.async_set_mode = AsyncMock()
+    client.async_write_attrs = AsyncMock()
+    client.turning_off = False
     client.set_update_callback = MagicMock()
     return client
 

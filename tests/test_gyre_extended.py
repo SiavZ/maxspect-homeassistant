@@ -62,6 +62,7 @@ def test_truncated_report_does_not_change_any_attributes():
 async def test_local_control_waits_for_matching_device_report(command, reported):
     client = MaxspectClient("192.0.2.1")
     client._connected = True
+    client._process_push(report({18: 2 if command == 4 else 3 if command == 5 else 1}))
     writer = MagicMock()
     writer.drain = AsyncMock(side_effect=lambda: client._process_push(report({18: reported})))
     client._writer = writer

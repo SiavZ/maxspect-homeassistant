@@ -323,7 +323,7 @@ class TestGyreDiagnosticSensors:
     ) -> None:
         await setup_integration(hass, gyre_config_entry)
 
-        state = hass.states.get("sensor.maxspect_my_gyre_wash_reminder")
+        state = hass.states.get("sensor.maxspect_my_gyre_cleaning_due_in")
         assert state is not None
         assert state.state == "7"
 
