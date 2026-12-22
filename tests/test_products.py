@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import time, timedelta
 from unittest.mock import AsyncMock, call, patch
 
@@ -446,6 +447,54 @@ async def test_follow_up_is_cancelled_at_unload(hass, cloud, freezer) -> None:
     assert _sent(cloud) == [{"channel_1": 5}]
 
 
+async def test_unload_cleans_up_when_the_store_fails(hass, cloud, freezer) -> None:
+    coordinator = await _setup(hass)
+    await coordinator.async_write(lambda a: {"channel_1": 5})
+    with (
+        patch.object(coordinator._program_store, "async_save", side_effect=TypeError),
+        patch.object(coordinator.client, "async_disconnect") as disconnect,
+        pytest.raises(TypeError),
+    ):
+        await coordinator.async_shutdown()
+    disconnect.assert_awaited_once()
+    await _after(hass, freezer, 11)
+    assert _sent(cloud) == [{"channel_1": 5}]
+
+
+async def test_a_write_that_ends_after_unload_leaves_the_store_alone(hass, cloud) -> None:
+    coordinator = await _setup(hass)
+    await coordinator.async_shutdown()
+    with patch.object(coordinator._program_store, "async_delay_save") as save:
+        await coordinator.async_write(lambda a: {"_days": 3})
+    save.assert_not_called()
+
+
+async def test_poll_request_is_decided_after_a_write_on_its_way(hass, cloud) -> None:
+    coordinator = await _setup(hass)
+    arrived = asyncio.Event()
+
+    async def _slow(*args, **kwargs):
+        await arrived.wait()
+
+    cloud.async_set_attrs.side_effect = _slow
+    write = hass.async_create_task(coordinator.async_set_power(False))
+    cloud.async_get_device_status.return_value = {"attr": REPORT | {"MODE": "auto"}}
+    poll = hass.async_create_task(coordinator.async_refresh())
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert coordinator.client.state.generic_attrs["MODE"] == "auto" and not write.done()
+    arrived.set()
+    await asyncio.gather(write, poll)
+    assert _sent(cloud) == [{"MODE": "shutDown"}]
+
+
+async def test_poll_reads_the_values_last(hass, cloud) -> None:
+    coordinator = await _setup(hass)
+    cloud.reset_mock()
+    await coordinator.async_refresh()
+    assert [name for name, *_ in cloud.mock_calls] == ["async_is_online", "async_get_device_status"]
+
+
 async def test_poll_request_is_sent_but_not_shown(hass, cloud) -> None:
     coordinator = await _setup(hass)
     cloud.async_set_attrs.side_effect = GizwitsCloudError("busy")
@@ -453,6 +502,14 @@ async def test_poll_request_is_sent_but_not_shown(hass, cloud) -> None:
     assert _sent(cloud) == [{"auto": "010000000000"}]
     assert coordinator.last_update_success
     assert hass.states.get("time.maxspect_lamp_start").state == "08:30:00"
+
+
+@pytest.mark.parametrize("product", [replace(PRODUCT, entities=(
+    Light(key="lamp", name="Lamp", read=lambda a: {"on": True}, write=lambda a, value: {"pump": value["on"]}),
+))])
+async def test_plain_light_has_no_brightness(hass, cloud) -> None:
+    await _setup(hass)
+    assert hass.states.get("light.maxspect_lamp_lamp").attributes["supported_color_modes"] == ["onoff"]
 
 
 # -- errors ----------------------------------------------------------------------
@@ -469,6 +526,23 @@ async def test_wrong_login_at_setup(hass, cloud, reauth) -> None:
     entry = await setup_integration(hass, _entry())
     assert entry.state is ConfigEntryState.SETUP_ERROR
     reauth.assert_called_once()
+
+
+async def test_waiting_calls_send_a_wrong_password_once(hass, cloud) -> None:
+    async def _refuse():
+        await asyncio.sleep(0)
+        raise GizwitsCloudAuthError("wrong password")
+
+    cloud.async_login.side_effect = _refuse
+    entry = _entry()
+    entry.add_to_hass(hass)
+    coordinator = MaxspectCoordinator(hass, entry)
+    errors = await asyncio.gather(*(coordinator._ensure_cloud_ready() for _ in range(3)), return_exceptions=True)
+    assert [type(error) for error in errors] == [GizwitsCloudAuthError] * 3
+    assert cloud.async_login.await_count == 1
+    with pytest.raises(GizwitsCloudAuthError):  # a later call may try again
+        await coordinator._ensure_cloud_ready()
+    assert cloud.async_login.await_count == 2
 
 
 async def test_errors_in_the_poll(hass, cloud, reauth) -> None:
@@ -601,6 +675,15 @@ async def test_gyre_keeps_trying_the_lan_after_a_wrong_login(
     mock_maxspect_client.async_request_status.side_effect = None
     await coordinator.async_refresh()
     assert coordinator.last_update_success
+
+
+async def test_gyre_refresh_reports_a_wrong_login(
+    hass, gyre_config_entry, mock_maxspect_client, cloud, reauth
+) -> None:
+    await setup_integration(hass, gyre_config_entry)
+    cloud.async_get_device_status.side_effect = GizwitsCloudAuthError("wrong password")
+    await gyre_config_entry.runtime_data.async_seed_from_cloud()
+    reauth.assert_called_once()
 
 
 @pytest.mark.parametrize(
