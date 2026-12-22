@@ -560,7 +560,17 @@ class TestRealClient:
         ],
     )
     async def test_reauth(self, hass: HomeAssistant, server: Server, stored, product, error) -> None:
-        entry = MockConfigEntry(domain=DOMAIN, data={**ACCOUNT, CONF_CLOUD_DID: stored})
+        # The entries of the first versions name no product: those are pumps.
+        await self._reauth(hass, server, {CONF_CLOUD_DID: stored}, product, error)
+
+    @pytest.mark.parametrize(("product", "error"), [
+        (E8_KEY, None), (GIZWITS_PRODUCT_KEY, {"base": "wrong_account"}),
+    ])
+    async def test_reauth_without_a_device_id(self, hass: HomeAssistant, server: Server, product, error) -> None:
+        await self._reauth(hass, server, {CONF_CLOUD_PRODUCT_KEY: E8_KEY}, product, error)
+
+    async def _reauth(self, hass: HomeAssistant, server: Server, data, product, error) -> None:
+        entry = MockConfigEntry(domain=DOMAIN, data={**ACCOUNT, **data})
         entry.add_to_hass(hass)
         server.devices = [device("did-old", product)]
         result = await entry.start_reauth_flow(hass)

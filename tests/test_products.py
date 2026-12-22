@@ -21,7 +21,8 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry, async_
 from custom_components.maxspect.cloud import GizwitsCloudAuthError, GizwitsCloudError
 from custom_components.maxspect.config_flow import MaxspectConfigFlow
 from custom_components.maxspect.const import (
-    CONF_CLOUD_PRODUCT_KEY, DEVICE_TYPE_GYRE, DEVICE_TYPE_LED_6CH, DEVICE_TYPE_LED_E8, DOMAIN,
+    CONF_CLOUD_DID, CONF_CLOUD_PRODUCT_KEY, DEVICE_TYPE_GYRE, DEVICE_TYPE_LED_6CH, DEVICE_TYPE_LED_E8, DOMAIN,
+    GYRE_PRODUCT_KEYS,
 )
 from custom_components.maxspect.coordinator import MaxspectCoordinator
 from custom_components.maxspect.devices.base import (
@@ -628,6 +629,23 @@ async def test_poll_can_remember_what_was_reported(hass, cloud, product) -> None
     await _poll(hass, coordinator, cloud, MODE="auto")
     assert coordinator.attrs["_seen"] == coordinator._memory["_seen"] == 1
     assert _sent(cloud) == [{"MODE": "auto"}]
+
+
+@pytest.mark.parametrize("product", [replace(PRODUCT, poll=lambda a: {"_told": list(a["_reported"])})])
+async def test_poll_knows_what_this_answer_held(hass, cloud, product) -> None:
+    coordinator = await _setup(hass)
+    cloud.async_get_device_status.return_value = {"attr": {"temp": 24}}
+    await coordinator.async_refresh()
+    assert coordinator.attrs["_told"] == ["temp"] and coordinator.attrs["MODE"] == 0
+
+
+@pytest.mark.parametrize(("key", "products"), [(E8_KEY, {E8_KEY}), ("", GYRE_PRODUCT_KEYS)])
+async def test_missing_device_id_is_looked_up_by_product(hass, cloud, key, products) -> None:
+    data = {**_entry().data, CONF_CLOUD_DID: "", CONF_CLOUD_PRODUCT_KEY: key}
+    entry = MockConfigEntry(domain=DOMAIN, data=data)
+    entry.add_to_hass(hass)
+    await MaxspectCoordinator(hass, entry).async_cloud_login()
+    cloud.async_discover_device.assert_awaited_once_with(products)
 
 
 async def test_poll_reads_the_values_last(hass, cloud) -> None:

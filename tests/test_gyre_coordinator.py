@@ -18,7 +18,7 @@ from custom_components.maxspect.cloud import GizwitsCloudError
 from custom_components.maxspect.coordinator import MaxspectCoordinator
 from custom_components.maxspect.devices.gyre import PRODUCT, _end_feeding
 
-from .conftest import build_compact_payload, setup_integration
+from .conftest import build_bak24_hex, build_compact_payload, setup_integration
 
 MANUAL = "06000105000003".ljust(124, "0")
 MODE_1 = bytes.fromhex("14000000040000" "01")
@@ -224,7 +224,7 @@ async def test_mode_of_a_dead_connection_allows_no_cloud_write(coordinator, lan)
 async def test_mode_the_pump_reports_during_the_cloud_read_counts(coordinator, lan):
     async def read(did):
         coordinator.client._process_push(MODE_1[:-1] + b"\3")
-        return {"attr": {"Mode": 1, "Time_Feed": 15}}
+        return {"attr": {"Mode": 1, "Time_Feed": 15, "Bak24": build_bak24_hex(mode=1)}}
 
     coordinator.cloud.async_get_device_status.side_effect = read
     lan.errors = [DOWN]
@@ -422,6 +422,7 @@ async def test_end_of_feeding_without_a_reported_duration(hass, freezer, coordin
     await _pass(hass, freezer, minutes * 60 + 14)
     assert lan.await_count == 1
     await _pass(hass, freezer, 2)
+    await _pass(hass, freezer, 30)
     assert lan.await_args_list[1:] == [call({"Mode": 4})]
     for tries in range(2, 11):
         await _pass(hass, freezer, 61)

@@ -506,8 +506,10 @@ def test_adjust_schedule_refused() -> None:
     for change in ({"brightness": 5}, {"move": 5}):
         with pytest.raises(ServiceValidationError, match="same time"):
             act("adjust_schedule", lamp(auto=twice), **change)
-    # Four points 5 minutes apart need more room after the change than before.
+    # Points 5 minutes apart: they get 10, so a shorter day gets longer, or a longer one loses its order.
     refused(act, "adjust_schedule", lamp(auto=schedule((0, 0, 0), (0, 5, 80), (0, 10, 80), (0, 15, 0))), stretch=-10)
+    refused(act, "adjust_schedule", lamp(auto=schedule((21, 5, 0), (21, 15, 0))), stretch=-60)
+    refused(act, "adjust_schedule", lamp(auto=schedule(*((0, n * 5, 50) for n in range(7)))), stretch=10)
     # Two points would end at the same time.
     tight = schedule((0, 0, 1), (0, 5, 1), (0, 10, 1), (0, 15, 1), (0, 20, 1))
     refused(act, "adjust_schedule", lamp(auto=tight), stretch=60)
