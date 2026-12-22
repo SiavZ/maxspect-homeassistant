@@ -28,7 +28,7 @@ MODELS = ("E8-230 Marine", "E8-230 Freshwater", "E8-150 Marine", "E8-150 Freshwa
 
 BLOBS = {
     "auto": 266, "energy_saving": 10, "moon": 7, "RGB": 37, "BK9": 100, "quick_display": 3,
-    "photo_lighting": 8, "channel_all": 3, "time": 7, "serial_number": 10, "FW_Version": 8,
+    "photo_lighting": 8, "time": 7, "serial_number": 10, "FW_Version": 8,
 }
 
 NO_PROGRAMME, CLOUD, SAVING, ACCLIMATION = range(4)
@@ -126,8 +126,11 @@ def _within(value: Any, high: int) -> int | None:
     return value if isinstance(value, int) and 0 <= value <= high else None
 
 
-def _points(attrs: Attrs) -> Points | None:
-    """The schedule of the lamp. None when it is not known or not valid."""
+def _points(attrs: Attrs, wrap: bool = True) -> Points | None:
+    """The schedule of the lamp. None when it is not known or not valid.
+
+    The app can store 24:00, which is midnight. Without wrap it stays at the end of the day.
+    """
     raw = _raw(attrs, "auto")
     if raw is None:
         return None
@@ -138,10 +141,10 @@ def _points(attrs: Attrs) -> Points | None:
     points: Points = []
     for start in range(3, 3 + 11 * raw[1], 11):
         hour, minute, *levels = raw[start : start + 10]
-        # The app can store 24:00, which is midnight.
-        if minute > 59 or hour * 60 + minute > DAY or max(levels) > 100:
+        minute_of_day = hour * 60 + minute
+        if minute > 59 or minute_of_day > DAY or max(levels) > 100:
             return None
-        point = ((hour * 60 + minute) % DAY, levels)
+        point = (minute_of_day % DAY if wrap else minute_of_day, levels)
         # The app stores the noon point twice for a day of exactly 4 hours.
         if point not in points:
             points.append(point)
@@ -320,7 +323,7 @@ def _encode(points: Points) -> bytes:
         refuse(f"A schedule has 1 to {MAX_POINTS} time points.")
     minutes = [minute for minute, _ in points]
     if minutes[0] < 0 or minutes[-1] >= DAY or any(a >= b for a, b in zip(minutes, minutes[1:])):
-        refuse("The time points do not fit in the day. Choose a smaller change.")
+        refuse("Two time points would have the same time, or one would leave the day. Set a new schedule instead.")
     data = bytearray((len(points) * 11 + 1, len(points)))
     for number, (minute, levels) in enumerate(points, 1):
         data += bytes((number, *divmod(minute, 60), *levels))
@@ -372,10 +375,10 @@ def _adjust_schedule(attrs: Attrs, data: dict[str, Any]) -> Changes:
     _no_cloud(attrs)
     if len(data) != 1:
         refuse("Give exactly one of brightness, move or stretch.")
-    points = _points(attrs)
+    kind, change = next(iter(data.items()))
+    points = _points(attrs, wrap=kind != "stretch")
     if not points:
         refuse("The lamp has not reported a valid schedule. Set a schedule first.")
-    kind, change = next(iter(data.items()))
     if kind == "brightness":
         points = [
             (minute, [min(max(level + change, 0), 100) if level else 0 for level in levels])
@@ -441,22 +444,26 @@ def _set_tc(attrs: Attrs, value: float) -> Changes:
     return {"Tc": _number(value, 0, 9)}
 
 
+def _levels(attrs: Attrs, **changed: int) -> dict[str, int]:
+    levels = {name: _within(attrs.get(name), 100) for name in CHANNELS} | changed
+    if None in levels.values():
+        refuse("The lamp has not reported all channels yet. Try again later.")
+    return levels
+
+
 def _set_channel(channel: str) -> Callable[[Attrs, float], Changes]:
     def write(attrs: Attrs, value: float) -> Changes:
         _ready(attrs, MANUAL)
-        levels = {name: _within(attrs.get(name), 100) for name in CHANNELS}
-        levels[channel] = _number(value, 0, 100)
-        if None in levels.values():
-            refuse("The lamp has not reported all channels yet. Try again later.")
-        return {"Tc": _tc(attrs), **levels}
+        return {"Tc": _tc(attrs), **_levels(attrs, **{channel: _number(value, 0, 100)})}
 
     return write
 
 
 def _adjust_brightness(attrs: Attrs, data: dict[str, Any]) -> Changes:
+    # The app sends channel_all. The lamp would then have levels that are not known here until the next poll.
     _ready(attrs, MANUAL)
-    change = data["brightness"]
-    return {"channel_all": bytes((1, change > 0, abs(change)))}
+    levels = {name: min(max(level + data["brightness"], 0), 100) for name, level in _levels(attrs).items()}
+    return {"Tc": _tc(attrs), **levels}
 
 
 def _shade(colour: Any, brightness: int | None) -> list[int]:

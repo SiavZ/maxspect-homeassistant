@@ -463,6 +463,22 @@ def test_adjust_schedule(change, points) -> None:
     assert act("adjust_schedule", lamp(), **change) == {"auto": schedule(*points)}
 
 
+@pytest.mark.parametrize(
+    ("stored", "change", "points"),
+    [
+        # E8AutoPowerActivity.java:2028-2190 counts with minute 1440
+        (
+            [(14, 0, 0), (15, 0, 64), (16, 0, 80), (22, 0, 80), (23, 0, 64), (24, 0, 0)], -120,
+            [(15, 0, 0), (16, 0, 64), (17, 0, 80), (21, 0, 80), (22, 0, 64), (23, 0, 0)],
+        ),
+        ([(0, 0, 0), (8, 0, 80), (16, 0, 80), (24, 0, 0)], -120, [(1, 0, 0), (9, 0, 80), (15, 0, 80), (23, 0, 0)]),
+        ([(14, 0, 0), (16, 0, 80), (22, 0, 80), (24, 0, 0)], 120, [(13, 0, 0), (15, 0, 80), (23, 0, 80), (23, 55, 0)]),
+    ],
+)
+def test_stretch_a_day_that_ends_at_24(stored, change, points) -> None:
+    assert act("adjust_schedule", lamp(auto=schedule(*stored)), stretch=change) == {"auto": schedule(*points)}
+
+
 def test_adjust_schedule_refused() -> None:
     refused(act, "adjust_schedule", lamp())
     refused(act, "adjust_schedule", lamp(), brightness=5, move=5)
@@ -473,6 +489,11 @@ def test_adjust_schedule_refused() -> None:
     assert act("adjust_schedule", lamp(auto=late), brightness=5) == {
         "auto": schedule((0, 0, 0), (8, 0, 85), (16, 0, 85))
     }
+    # E8AutoPowerActivity.java:2126, 2144: "expand" can store two different points at midnight.
+    twice = schedule((0, 0, 10), (8, 0, 80), (24, 0, 20))
+    for change in ({"brightness": 5}, {"move": 5}):
+        with pytest.raises(ServiceValidationError, match="same time"):
+            act("adjust_schedule", lamp(auto=twice), **change)
     # Two points would end at the same time.
     tight = schedule((0, 0, 1), (0, 5, 1), (0, 10, 1), (0, 15, 1), (0, 20, 1))
     refused(act, "adjust_schedule", lamp(auto=tight), stretch=60)
@@ -555,10 +576,22 @@ def test_set_cloud_pattern_refused() -> None:
         act("set_cloud_pattern", lamp(), season="Spring", sunrise="06:00")
 
 
-@pytest.mark.parametrize(("change", "sent"), [(20, "010114"), (-15, "01000f"), (0, "010000")])
-def test_adjust_brightness(change, sent) -> None:
-    """E8ManualPowerActivity.java:918-922, 996-1006."""
-    assert act("adjust_brightness", lamp(0), brightness=change) == {"channel_all": bytes.fromhex(sent)}
+@pytest.mark.parametrize(
+    ("change", "levels"),
+    [
+        (0, [10, 20, 30, 40, 50, 60, 70, 80]), (30, [40, 50, 60, 70, 80, 90, 100, 100]),
+        (-25, [0, 0, 5, 15, 25, 35, 45, 55]),
+    ],
+)
+def test_adjust_brightness(change, levels) -> None:
+    """The levels the app shows after a save, E8ManualPowerActivity.java:591-675."""
+    sent = {"Tc": 4, **dict(zip(CHANNELS, levels))}
+    assert act("adjust_brightness", lamp(0), brightness=change) == sent
+    # A channel at 0 follows too, and the next channel write builds on the new levels.
+    assert act("adjust_brightness", lamp(0, channel_1=0), brightness=5)["channel_1"] == 5
+    assert write(Number, "channel_2", lamp(0, **sent), 7) == sent | {"channel_2": 7}
+    for unknown in ({"channel_4": None}, {"channel_4": 101}, {"Tc": None}):
+        refused(act, "adjust_brightness", lamp(0, **unknown), brightness=change)
 
 
 def test_set_photo_light() -> None:
@@ -687,7 +720,7 @@ def test_types_of_the_live_schema() -> None:
     """Live schema of product 53a6a71bb6164ee1a0c230b01d20c03e. All other names in use are uint8."""
     assert PRODUCT.blobs == {
         "auto": 266, "energy_saving": 10, "moon": 7, "RGB": 37, "BK9": 100, "quick_display": 3,
-        "photo_lighting": 8, "channel_all": 3, "time": 7, "serial_number": 10, "FW_Version": 8,
+        "photo_lighting": 8, "time": 7, "serial_number": 10, "FW_Version": 8,
     }
     assert PRODUCT.bools == {"jump_btn", "RGB_btn", "angle_sensor", "identification", "BK1", "BK2"}
     assert PRODUCT.enums == {
