@@ -18,7 +18,7 @@ from .base import (
 )
 from .lights import MAX_POINTS, POINTS_SCHEMA, Points, level_at, parse_points, show_points
 
-MANUAL, AUTO, OFF = 0, 1, 3
+MANUAL, AUTO, PRESET, OFF = range(4)
 MODES = ("Manual", "Auto", "Preset", "Off")
 CHANNELS = 6
 BLOBS = {"auto": 255, "display": 6, "quick_display": 7, "time": 6, "other": 255, "serial_number": 12}
@@ -43,8 +43,7 @@ BLUE_SPECIES = {"sps": "Blue SPS", "fish_only": "Blue SPS", "soft_coral": "Blue 
 _COLOR, _MOON, _MOON_DEMO, _ACCLIMATION = 1, 9, 13, 18
 _LUNAR_DAY = 25
 
-_DEMO_SECONDS = 180
-_NO_END = 10**11  # A Unix time far away: infinity is not valid JSON.
+_DEMO_SECONDS = 180  # for a whole day
 _MOON_DEMO_SECONDS = 10
 
 
@@ -159,11 +158,14 @@ def _serial(attrs: Attrs) -> dict[str, str]:
 
 # --- conditions --------------------------------------------------------------
 
+def _demo_blocks(attrs: Attrs) -> bool:
+    """The lamp reports a loop, or a single run started from here is not over yet."""
+    state = (_blob(attrs, "quick_display") or b"\0")[0]  # 0 single, also when it is over, 1 loop, 2 stopped
+    return state == 1 or state != 2 and (attrs.get("_preview_until") or 0) > dt_util.utcnow().timestamp()
+
+
 def _need_no_preview(attrs: Attrs) -> None:
-    demo = _blob(attrs, "quick_display")
-    if demo and demo[0] == 2:  # stopped, maybe on the phone
-        return
-    if (attrs.get("_preview_until") or 0) > dt_util.utcnow().timestamp():
+    if _demo_blocks(attrs):
         refuse("A schedule preview is running. Stop it first.")
 
 
@@ -231,8 +233,12 @@ def _is_on(attrs: Attrs) -> bool | None:
 
 def _power(attrs: Attrs, on: bool) -> Changes:
     if not on:
-        return {"mode": OFF, "_preview_until": 0}
-    _need_no_preview(attrs)
+        if _demo_blocks(attrs):
+            # Off goes first, so that a failed stop cannot prevent it.
+            return [{"mode": OFF, "_preview_until": 0}, _stop_preview(attrs, None)]
+        return {"mode": OFF}
+    if attrs.get("mode") in (MANUAL, AUTO, PRESET):
+        return {"mode": attrs["mode"]}
     last = attrs.get("_last_mode")
     return {"mode": last if last in (MANUAL, AUTO) else MANUAL}
 
@@ -323,14 +329,18 @@ def _write_acclimation(
     return {"other": _other(attrs, _ACCLIMATION, (1, on, days, percent, 0, 0))}
 
 
+def _demo(second: int = 0, loop: bool = False) -> dict[str, Any]:
+    return {
+        "quick_display": bytes((loop, 0, 3, 0, 0, *divmod(second, 60))),
+        # The lamp does not report the end of a single run.
+        "_preview_until": 0 if loop else dt_util.utcnow().timestamp() + _DEMO_SECONDS - second,
+    }
+
+
 def _start_preview(attrs: Attrs, _: None) -> Changes:
     _need_mode(attrs, AUTO)
     _stored_schedule(attrs)
-    # The lamp plays 24 hours in 3 minutes and does not report the end.
-    return {
-        "quick_display": bytes((0, 0, 3, 0, 0, 0, 0)),
-        "_preview_until": dt_util.utcnow().timestamp() + _DEMO_SECONDS,
-    }
+    return _demo()
 
 
 def _stop_preview(attrs: Attrs, _: None) -> Changes:
@@ -361,15 +371,11 @@ def _preview_light(attrs: Attrs, data: dict[str, Any]) -> Changes:
 
 
 def _start_demo(attrs: Attrs, data: dict[str, Any]) -> Changes:
-    # The app offers loop and position only while a demo runs, so a plain start always goes first.
     start = _start_preview(attrs, None)
     # One second of the demo is 8 minutes of the day.
-    second = (data["time"].hour * 60 + data["time"].minute) // 8
-    wanted = {
-        "quick_display": bytes((data["loop"], 0, 3, 0, 0, second // 60, second % 60)),
-        "_preview_until": _NO_END if data["loop"] else start["_preview_until"] - second,
-    }
-    return start if wanted == start else [start, wanted]
+    wanted = _demo((data["time"].hour * 60 + data["time"].minute) // 8, data["loop"])
+    # The app offers loop and position only while a demo runs, so a plain start goes first.
+    return wanted if wanted == start or _demo_blocks(attrs) else [start, wanted]
 
 
 def _easy_setup(attrs: Attrs, data: dict[str, Any]) -> Changes:

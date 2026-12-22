@@ -1,7 +1,6 @@
 """L165 light. Expected bytes come from the app's code; the file and line are next to them."""
 
 from datetime import datetime
-import json
 import random
 
 import pytest
@@ -111,6 +110,25 @@ def test_names_limits_and_options(edition, channel_3, colors) -> None:
     attrs = lamp(_edition=edition)
     entities = [e for e in PRODUCT.entities if e.exists(attrs)]
     assert all(e.usable(attrs) for e in entities)
+    assert all(e.native_step == 1 for e in entities if type(e) is Number)
+    assert {(type(e), e.key): e.name for e in entities if type(e) in (Switch, Button, BinarySensor)} == {
+        (Switch, "moonlight"): "Moonlight",
+        (Switch, "moonlight_lunar_cycle"): "Automatic lunar cycle",
+        (Switch, "acclimation"): "Acclimation",
+        (Button, "moonlight_preview"): "Preview moonlight",
+        (Button, "schedule_preview"): "Preview schedule",
+        (Button, "schedule_preview_stop"): "Stop schedule preview",
+        (Button, "sync_clock"): "Sync clock",
+        (BinarySensor, "temperature"): "Temperature warning",
+    }
+    # The mode and the channels have a translation in place of a name.
+    assert {e.key: e.translation_key or e.name for e in entities if type(e) is Sensor} == {
+        "mode": "mode", **{name: name for name in SIX},
+        "lunar_day": "Lunar cycle day",
+        "acclimation_days_left": "Acclimation days left",
+        "acclimation_intensity": "Acclimation intensity",
+        "schedule": "Schedule",
+    }
     # Channels: 0-100 in the live schema, names in values-en/strings.xml:37, 348, 519, 802, 1218, 1222, 1313.
     assert {e.key: (e.name, e.native_min_value, e.native_max_value) for e in entities if type(e) is Number} == {
         "channel_1": ("UV + Violet", 0, 100),
@@ -244,11 +262,26 @@ def test_mode_and_power() -> None:
     assert PRODUCT.remember({"mode": 3}) == PRODUCT.remember({}) == {}
     for last, mode in ((None, 0), (0, 0), (1, 1), (3, 0)):
         assert PRODUCT.power({"mode": 3, "_last_mode": last}, True) == {"mode": mode}
+    # An automation may turn on a lamp that is on already, also while a preview runs.
+    for mode in (0, 1, 2):
+        on = {"mode": mode, "_last_mode": 1, "quick_display": LOOP}
+        assert PRODUCT.power(on, True) == {"mode": mode}
     # Off works in any state.
-    for attrs in ({}, lamp(), lamp(_preview_until=NOW.timestamp() + 60)):
-        off = PRODUCT.power(attrs, False)
-        assert off == {"mode": 3, "_preview_until": 0}
-        assert PRODUCT.power(attrs | off, True) == {"mode": 0}
+    for attrs in ({}, lamp(), lamp(_preview_until=NOW.timestamp())):
+        assert PRODUCT.power(attrs, False) == {"mode": 3}
+
+
+SINGLE, LOOP, STOP = (bytes((state, 0, 3, 0, 0, 0, 0)) for state in (0, 1, 2))
+
+
+@pytest.mark.parametrize("demo", [
+    {"_preview_until": NOW.timestamp() + 60}, {"quick_display": SINGLE, "_preview_until": NOW.timestamp() + 60},
+    {"quick_display": LOOP}, {"quick_display": LOOP, "_preview_until": 0},
+])
+def test_off_ends_a_preview(demo) -> None:
+    off, stop = PRODUCT.power(lamp(mode=1, **demo), False)
+    assert (off, stop) == ({"mode": 3, "_preview_until": 0}, {"quick_display": STOP, "_preview_until": 0})
+    assert PRODUCT.power(lamp(mode=1, _last_mode=1, **demo) | off | stop, True) == {"mode": 1}
 
 
 def test_schedule_preview() -> None:
@@ -274,17 +307,30 @@ def test_start_demo() -> None:
     assert act("start_demo", attrs, time="13:45") == [start, demo("0000030000012B", now + 77)]
     assert act("start_demo", attrs, time="23:59") == [start, demo("0000030000023B", now + 1)]
     for time, sent in (("00:00", "01000300000000"), ("13:45", "0100030000012B")):
-        first, loop = act("start_demo", attrs, time=time, loop=True)
-        until = loop["_preview_until"]
-        assert (first, loop) == (start, demo(sent, until))
-        assert until > now + 10**9 and json.dumps(until, allow_nan=False)
+        assert act("start_demo", attrs, time=time, loop=True) == [start, demo(sent, 0)]
+    # While one is known to run, the app sends only the new form.
+    for running in ({"quick_display": LOOP}, {"quick_display": SINGLE, "_preview_until": now + 60}):
+        assert act("start_demo", attrs | running) == start
+        assert act("start_demo", attrs | running, time="13:45") == demo("0000030000012B", now + 77)
+        assert act("start_demo", attrs | running, loop=True) == demo("01000300000000", 0)
+    for over in ({"quick_display": SINGLE}, {"quick_display": STOP, "_preview_until": now + 60}):
+        assert act("start_demo", attrs | over, loop=True) == [start, demo("01000300000000", 0)]
 
 
-def test_preview_stopped_on_the_phone() -> None:
-    attrs = lamp(_preview_until=NOW.timestamp() + 60)
-    assert write(Select, "mode", attrs | {"quick_display": bytes.fromhex("02000300000000")}, "Auto") == {"mode": 1}
-    for running in ("00000300000000", "01000300000000", "02"):
-        refused(write, Select, "mode", attrs | {"quick_display": bytes.fromhex(running)}, "Auto")
+@pytest.mark.parametrize(("reported", "seconds_left", "blocks"), [
+    # A single run started on the phone cannot be told from one that is over.
+    (SINGLE, None, False), (SINGLE, 0, False), (SINGLE, 1, True), (None, 1, True), (b"\2", 1, True),
+    (LOOP, None, True), (LOOP, 0, True), (LOOP, 1, True),
+    (STOP, None, False), (STOP, 0, False), (STOP, 1, False),
+])
+def test_what_counts_as_running(reported, seconds_left, blocks) -> None:
+    attrs = lamp(quick_display=reported)
+    if seconds_left is not None:
+        attrs["_preview_until"] = NOW.timestamp() + seconds_left
+    if blocks:
+        refused(write, Select, "mode", attrs, "Auto")
+    else:
+        assert write(Select, "mode", attrs, "Auto") == {"mode": 1}
 
 
 def test_clock() -> None:
@@ -422,7 +468,7 @@ def test_mode_rules(name) -> None:
 @pytest.mark.parametrize("name", WRITES)
 def test_blocked_while_schedule_preview_runs(name) -> None:
     attrs = lamp(mode=min(MODES[name] - {None}), _preview_until=NOW.timestamp() + 1)
-    if name in ("color", "schedule preview", "start_demo"):
+    if name in ("power on", "color", "schedule preview", "start_demo"):
         assert WRITES[name](attrs)
     else:
         assert "preview" in refused(WRITES[name], attrs)
