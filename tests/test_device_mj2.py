@@ -128,7 +128,8 @@ def test_control_only_works_in_its_mode(name) -> None:
     ({"MODE": 2}, 0),
     ({"MODE": 2, "_last_mode": 1, "quick_display": b"\1\0\0"}, 1),
     ({}, 0),
-    # Already on: nothing changes
+    # Already on: nothing changes, also not for an automation that finds a demo running
+    ({"MODE": 1, **LOOP}, 1),
     ({"MODE": 0, "_last_mode": 1}, 0),
     ({"MODE": 1, "_last_mode": 0}, 1),
     ({"MODE": 3, "_last_mode": 1}, 3),
@@ -143,7 +144,6 @@ def test_power_off_always_works() -> None:
         assert PRODUCT.power(attrs, False) == {"MODE": 2}
         # Off first: a failed stop must not prevent it
         assert PRODUCT.power(attrs | LOOP, False) == [{"MODE": 2, "_demo_until": 0}, {"quick_display": bytes(3)}]
-    refused(PRODUCT.power, lamp(**LOOP), True)
 
 
 def test_is_on_and_remember() -> None:
@@ -386,6 +386,18 @@ def test_schedule_read(value, count) -> None:
 ])
 def test_adjust_schedule(change, expected) -> None:
     assert act("adjust_schedule", lamp(auto=DAY), **change) == {"auto": auto("2203" + expected)}
+
+
+def test_stretch_a_day_that_ends_at_24() -> None:
+    # Mj2AutoPowerActivity.java:2356-2390 counts with minute 1440: 14:00-24:00 becomes 14:00-22:00
+    late = auto("2203" "010E000000000000000000" "0216000514320000005F64" "0318000000000000000000")
+    assert act("adjust_schedule", lamp(auto=late), stretch=-120) == {
+        "auto": auto("2203" "010E000000000000000000" "0214180514320000005F64" "0316000000000000000000")
+    }
+    # The end passes midnight and becomes the first point
+    assert act("adjust_schedule", lamp(auto=late), stretch=60) == {
+        "auto": auto("2203" "0101000000000000000000" "020E000000000000000000" "0316300514320000005F64")
+    }
 
 
 def test_adjust_schedule_refusals() -> None:

@@ -121,7 +121,8 @@ def _acclimation_progress(attrs: Attrs) -> int | None:
     return min(max(int(percent + 0.5), 0), 100)
 
 
-def _points(attrs: Attrs) -> Points | None:
+def _points(attrs: Attrs, wrap: bool = True) -> Points | None:
+    """The app can store 24:00, which is midnight. Without wrap it stays at the end of the day."""
     data = attrs.get("auto")
     if data is None:
         return None
@@ -133,10 +134,10 @@ def _points(attrs: Attrs) -> Points | None:
     for at in range(2, 2 + 11 * data[1], 11):
         _, hour, minute, c1, c2, c3, _, c5, _, c7, c8 = data[at:at + 11]
         levels = [c1, c2, c3, c5, c7, c8]
-        # The app can store 24:00, which is midnight.
-        if minute > 59 or hour * 60 + minute > _DAY or max(levels) > 100:
+        minute_of_day = hour * 60 + minute
+        if minute > 59 or minute_of_day > _DAY or max(levels) > 100:
             return None
-        points.append(((hour * 60 + minute) % _DAY, levels))
+        points.append((minute_of_day % _DAY if wrap else minute_of_day, levels))
     return sorted(points)
 
 
@@ -234,10 +235,8 @@ def _power(attrs: Attrs, on: bool) -> Changes:
             # Off goes first, so that a failed stop cannot prevent it.
             return [{"MODE": OFF, "_demo_until": 0}, {"quick_display": bytes(3)}]
         return {"MODE": OFF}
-    if _is_on(attrs):
-        _need(attrs)
-        if attrs["MODE"] in CHOICES.values():
-            return {"MODE": attrs["MODE"]}
+    if attrs.get("MODE") in CHOICES.values():
+        return {"MODE": attrs["MODE"]}
     last = attrs.get("_last_mode")
     return {"MODE": last if last in (MANUAL, AUTO) else MANUAL}
 
@@ -371,7 +370,7 @@ def _stretch(points: Points, change: int) -> Points:
 
 def _adjust_schedule(attrs: Attrs, data: dict[str, Any]) -> Changes:
     _need(attrs, AUTO)
-    points = _points(attrs)
+    points = _points(attrs, wrap="stretch" not in data)
     if not points:
         refuse("The lamp has not reported a valid schedule. Set one first.")
     if "brightness" in data:
