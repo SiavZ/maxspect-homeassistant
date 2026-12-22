@@ -279,6 +279,9 @@ def test_pump_in_the_night_period(monkeypatch, start, end, now, inside) -> None:
         ("skimmer_level", {"Mode": None}, 4),
         ("light_on", {}, True),
         ("light_on", {"State_Lamp": 0}, False),
+        # GosWeiquDeviceHXSA1ControlActivity.java:768-770: grey in standby
+        ("light_on", {"Mode": 0}, False),
+        ("light_on", {"Mode": None}, True),
         # GosWeiquDeviceHXSA1ControlActivity.java:707-752: every other value is Enhance
         ("lighting_mode", {"Level_Lamp": 0}, "Custom"),
         ("lighting_mode", {"Level_Lamp": 1}, "Nature"),
@@ -293,11 +296,17 @@ def test_pump_in_the_night_period(monkeypatch, start, end, now, inside) -> None:
         ("night_mode_end", {}, time(7, 30)),
         ("night_mode_end", {"Time_Off_Mode": b"\x18\x00"}, None),
         ("sunrise_sunset_duration", {"Time_Fade": 0}, "30 s"),
+        ("sunrise_sunset_duration", {"Time_Fade": 1}, "1 min"),
+        ("sunrise_sunset_duration", {"Time_Fade": 2}, "5 min"),
+        ("sunrise_sunset_duration", {"Time_Fade": 3}, "10 min"),
         ("sunrise_sunset_duration", {"Time_Fade": 4}, "30 min"),
         # GosWeiquDeviceHXSA1ControlActivity.java:626-637
         ("heater_mode", {"Mode_Thermosta": 0}, "Smart"),
+        ("heater_mode", {"Mode_Thermosta": 1}, "Smart"),
         ("heater_mode", {"Mode_Thermosta": 2}, "Forced cooling"),
+        ("heater_mode", {"Mode_Thermosta": 3}, "Forced heating"),
         ("heater_mode", {"Mode_Thermosta": 4}, "Off"),
+        ("main_probe", {"Switch_Temperature": False}, "Probe A"),
         ("main_probe", {"Switch_Temperature": True}, "Probe B"),
         ("probe_a_correction", {"Calibration1": -0.5}, -0.5),
         ("probe_b_correction", {"Calibration2": 1.5}, 1.5),
@@ -312,15 +321,9 @@ def test_pump_in_the_night_period(monkeypatch, start, end, now, inside) -> None:
         ("temperature_high", {"Push_High_Temperature": True}, True),
         ("temperature_low", {"Push_Low_Temperature": True}, True),
         ("probe_error", {"Push_Error_Temperature": True}, True),
-        # GosWeiquDeviceHXSA1ControlActivity.java:647-667: a probe error hides both
-        *[
-            (key, {attr: True, "Push_Error_Temperature": error}, not error)
-            for key, attr in (
-                ("temperature_high", "Push_High_Temperature"),
-                ("temperature_low", "Push_Low_Temperature"),
-            )
-            for error in (True, False)
-        ],
+        # A probe error does not clear the other alarms
+        ("temperature_high", {"Push_High_Temperature": True, "Push_Error_Temperature": True}, True),
+        ("temperature_low", {"Push_Low_Temperature": True, "Push_Error_Temperature": True}, True),
     ],
 )
 def test_reads(key, changes, value) -> None:
