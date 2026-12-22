@@ -12,6 +12,9 @@ Tests all user-facing paths through the config flow:
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+import re
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -22,6 +25,7 @@ from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 
+from custom_components.maxspect import config_flow
 from custom_components.maxspect.api import MaxspectConnectionError
 from custom_components.maxspect.cloud import (
     GizwitsCloudAuthError,
@@ -39,6 +43,7 @@ from custom_components.maxspect.const import (
     DEVICE_PROTOCOL_GIZWITS,
     DEVICE_PROTOCOL_ICV6,
     DOMAIN,
+    GIZWITS_APP_ID,
     GIZWITS_PRODUCT_KEY,
 )
 from custom_components.maxspect.icv6_api import ICV6ConnectionError
@@ -46,6 +51,7 @@ from custom_components.maxspect.icv6_api import ICV6ConnectionError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from .conftest import GYRE_CONFIG_DATA
+from .test_cloud import Server, device
 
 L165_KEY = "401dff8180744f02b071f476edf6363b"
 E8_KEY = "53a6a71bb6164ee1a0c230b01d20c03e"
@@ -494,6 +500,67 @@ class TestCloudFlow:
 
 
 # ---------------------------------------------------------------------------
+# The real cloud client on a fake server
+# ---------------------------------------------------------------------------
+
+class TestRealClient:
+
+    @pytest.fixture
+    def server(self):
+        server = Server()
+        with patch(
+            "custom_components.maxspect.config_flow.async_get_clientsession", return_value=server
+        ):
+            yield server
+
+    def _check_login(self, server: Server, host: str, password: str) -> None:
+        assert {call[1].host for call in server.calls} == {host}
+        method, url, body = server.calls[0]
+        assert (method, url.path) == ("POST", "/app/login")
+        assert body == {"username": ACCOUNT[CONF_CLOUD_USERNAME], "password": password}
+        assert server.options[0]["headers"] == {"X-Gizwits-Application-Id": GIZWITS_APP_ID}
+
+    async def test_setup(self, hass: HomeAssistant, server: Server) -> None:
+        server.devices = [device("foreign", "foreign"), device("did-lamp-0001", L165_KEY, "Left")]
+        result = await _submit_account(hass)
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert result["data"][CONF_CLOUD_DID] == "did-lamp-0001"
+        self._check_login(server, "usapi.gizwits.com", ACCOUNT[CONF_CLOUD_PASSWORD])
+
+    async def test_setup_refuses_an_unknown_product(self, hass: HomeAssistant, server: Server) -> None:
+        server.devices = [device("foreign", "foreign")]
+        result = await _submit_account(hass)
+        assert result["errors"] == {"base": "cloud_device_not_found"}
+
+    @pytest.mark.parametrize(
+        ("stored", "error"),
+        [("did-old", None), ("", None), ("elsewhere", {"base": "wrong_account"})],
+    )
+    async def test_reauth(self, hass: HomeAssistant, server: Server, stored, error) -> None:
+        """The stored device counts even when its product is not known to us."""
+        entry = MockConfigEntry(domain=DOMAIN, data={**ACCOUNT, CONF_CLOUD_DID: stored})
+        entry.add_to_hass(hass)
+        server.devices = [device("did-old", "foreign")]
+        result = await entry.start_reauth_flow(hass)
+        assert result["data_schema"]({CONF_CLOUD_PASSWORD: "new"})[CONF_CLOUD_REGION] == "us"
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_CLOUD_PASSWORD: "new"}
+        )
+        self._check_login(server, "usapi.gizwits.com", "new")
+        assert result.get("errors") == error
+        assert entry.data[CONF_CLOUD_PASSWORD] == ("new" if error is None else ACCOUNT[CONF_CLOUD_PASSWORD])
+
+
+def test_every_error_has_a_text() -> None:
+    folder = Path(config_flow.__file__).parent
+    used = set(re.findall(r'errors\["base"\] = "(\w+)"', Path(config_flow.__file__).read_text()))
+    assert "wrong_account" in used
+    for name in ("strings.json", "translations/en.json"):
+        texts = json.loads((folder / name).read_text())
+        assert used <= {*texts["config"]["error"], *texts["options"]["error"]}, name
+
+
+# ---------------------------------------------------------------------------
 # Reauth
 # ---------------------------------------------------------------------------
 
@@ -563,6 +630,8 @@ class TestOptions:
         assert result["data_schema"]({}) == defaults
         await hass.config_entries.options.async_configure(result["flow_id"], chosen)
         assert entry.options == chosen
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        assert result["data_schema"]({}) == chosen
 
     async def test_icv6_has_no_options(self, hass: HomeAssistant) -> None:
         entry = MockConfigEntry(domain=DOMAIN, data={CONF_DEVICE_PROTOCOL: DEVICE_PROTOCOL_ICV6})

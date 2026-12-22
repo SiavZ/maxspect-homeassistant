@@ -76,9 +76,8 @@ class GizwitsCloudClient:
         self._token: str | None = None
         self._token_expiry: float = 0
         self._token_lock = asyncio.Lock()
+        self._refused: GizwitsCloudAuthError | None = None
         self._did: str | None = None
-        self._product_key: str | None = None
-        self._device_name: str | None = None
 
     @property
     def did(self) -> str | None:
@@ -89,16 +88,6 @@ class GizwitsCloudClient:
     def did(self, value: str) -> None:
         """Set the device ID directly (e.g. from saved config)."""
         self._did = value
-
-    @property
-    def product_key(self) -> str | None:
-        """Return the product key of the discovered device."""
-        return self._product_key
-
-    @property
-    def device_name(self) -> str | None:
-        """Return the device alias set in the Syna-G cloud app."""
-        return self._device_name
 
     # -- Session management --------------------------------------------
 
@@ -193,37 +182,44 @@ class GizwitsCloudClient:
             )
         except GizwitsCloudError as err:
             if err.code in _WRONG_LOGIN:
-                raise GizwitsCloudAuthError(
+                self._refused = GizwitsCloudAuthError(
                     f"Wrong user, password or region (error {err.code})."
-                ) from err
+                )
+                raise self._refused from err
             raise
         if not data.get("token"):
             raise GizwitsCloudError("The cloud gave no login token.")
 
         self._token = data["token"]
-        # expire_at is a date in Unix seconds, not a duration.
+        # expire_at is a date in Unix seconds, not a duration. A date that is already
+        # (almost) over means that one of the two clocks is wrong: without the default
+        # every call would log in again.
         expire_at = data.get("expire_at")
-        self._token_expiry = (
-            expire_at if isinstance(expire_at, (int, float))
-            else time.time() + _DEFAULT_TOKEN_LIFETIME
-        )
+        now = time.time()
+        if not isinstance(expire_at, (int, float)) or expire_at <= now + _TOKEN_REFRESH_BUFFER:
+            expire_at = now + _DEFAULT_TOKEN_LIFETIME
+        self._token_expiry = expire_at
         _LOGGER.debug("Cloud login OK")
 
     async def _valid_token(self, rejected: str | None = None) -> str:
         """Return a token, after a new login if it is missing, old or the rejected one."""
+        refused = self._refused
         async with self._token_lock:
             if (
                 not self._token
                 or self._token == rejected
                 or time.time() >= self._token_expiry - _TOKEN_REFRESH_BUFFER
             ):
+                if self._refused is not refused:
+                    # Refused while this call waited: do not send the same password again.
+                    raise GizwitsCloudAuthError(str(self._refused)) from self._refused
                 await self.async_login()
             return self._token
 
     # -- Device discovery ----------------------------------------------
 
-    async def async_list_devices(self) -> list[dict[str, Any]]:
-        """Return every known Maxspect device on the account."""
+    async def async_list_devices(self, every: bool = False) -> list[dict[str, Any]]:
+        """Return the known Maxspect devices on the account, or every device."""
         found: dict[str, dict[str, Any]] = {}
         skip = 0
         while True:
@@ -235,44 +231,39 @@ class GizwitsCloudClient:
                 raise GizwitsCloudError("The cloud gave no device list.")
             new = {
                 dev["did"]: dev for dev in page
-                if dev.get("did") and dev["did"] not in found
+                if isinstance(dev, dict) and isinstance(dev.get("did"), str)
+                and dev["did"] and dev["did"] not in found
             }
+            # Not "a short page": the server may give fewer than asked for.
+            if not new:
+                break
             found.update(new)
             skip += len(page)
-            # "not new": a server that ignores skip must not keep us here.
-            if len(page) < _PAGE_SIZE or not new:
-                break
 
         devices = [
             {
                 "did": did,
-                "product_key": dev["product_key"],
-                "name": dev.get("dev_alias") or "",
+                "product_key": str(dev.get("product_key")),
+                "name": str(dev.get("dev_alias") or ""),
                 "is_online": dev.get("is_online"),
             }
             for did, dev in found.items()
-            if dev.get("product_key") in GIZWITS_KNOWN_PRODUCT_KEYS
+            if every or str(dev.get("product_key")) in GIZWITS_KNOWN_PRODUCT_KEYS
         ]
         _LOGGER.debug(
-            "Cloud account has %d devices, %d known. Unknown product keys: %s",
-            len(found), len(devices),
+            "Cloud account has %d devices. Unknown product keys: %s", len(found),
             sorted({str(dev.get("product_key")) for dev in found.values()}
                    - GIZWITS_KNOWN_PRODUCT_KEYS),
         )
         return devices
 
     async def async_discover_device(
-        self,
-        product_key: str | None = None,
-        known_keys: frozenset[str] | None = None,
+        self, known_keys: frozenset[str] = GIZWITS_KNOWN_PRODUCT_KEYS
     ) -> str:
         """Select the first known device, for entries without a stored device id."""
-        accepted_keys = known_keys or ({product_key} if product_key else GIZWITS_KNOWN_PRODUCT_KEYS)
         for dev in await self.async_list_devices():
-            if dev["product_key"] in accepted_keys:
+            if dev["product_key"] in known_keys:
                 self._did = dev["did"]
-                self._product_key = dev["product_key"]
-                self._device_name = dev["name"] or None
                 return self._did
         raise GizwitsCloudDeviceNotFoundError(
             "No known Maxspect device on this account. Check the account and the region."
@@ -312,14 +303,8 @@ class GizwitsCloudClient:
     ) -> dict[str, Any]:
         """Get latest device attributes from the cloud."""
         data = await self._request("GET", f"/app/devdata/{self._target(did)}/latest")
-        _LOGGER.debug("Cloud status: %s", ", ".join(data.get("attr") or ()))
+        attrs = data.get("attr")
+        if attrs is not None and not isinstance(attrs, dict):
+            raise GizwitsCloudError("The cloud gave an answer that cannot be read.")
+        _LOGGER.debug("Cloud status: %s", ", ".join(attrs or ()))
         return data
-
-    async def async_validate(
-        self,
-        product_key: str | None = None,
-        known_keys: frozenset[str] | None = None,
-    ) -> str:
-        """Login, discover device, return DID."""
-        await self.async_login()
-        return await self.async_discover_device(product_key=product_key, known_keys=known_keys)

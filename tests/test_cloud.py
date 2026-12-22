@@ -116,6 +116,14 @@ async def test_token_without_expiry_lasts_two_hours(client, server) -> None:
     assert server.logins == 2
 
 
+@pytest.mark.parametrize("expire_in", [0, -WEEK, 60])
+async def test_an_expiry_in_the_past_does_not_log_in_every_time(client, server, expire_in) -> None:
+    server.expire_in = expire_in
+    for _ in range(3):
+        await client.async_get_device_status()
+    assert server.logins == 1
+
+
 # -- 2: rejected token -----------------------------------------------------
 
 
@@ -145,6 +153,18 @@ async def test_second_token_error_is_raised(client, server) -> None:
         await client.async_set_attr("Mode", 3)
     assert not isinstance(err.value, GizwitsCloudAuthError)
     assert server.paths().count("/app/control/d") == 2
+
+
+async def test_waiting_calls_do_not_repeat_a_wrong_password(client, server) -> None:
+    server.queue["login"] = [(400, {"error_code": 9020})]
+    results = await asyncio.gather(
+        *(client.async_get_device_status() for _ in range(5)), return_exceptions=True
+    )
+    assert [type(result) for result in results] == [GizwitsCloudAuthError] * 5
+    assert server.paths() == ["/app/login"]
+    # A server that was wrong once must not lock Home Assistant out.
+    await client.async_get_device_status()
+    assert server.logins == 1
 
 
 # -- 3: every failure is a GizwitsCloudError with a short reason -----------
@@ -187,6 +207,25 @@ async def test_reads_use_the_same_checks(client, server, kind, call, reply) -> N
     server.queue[kind] = [reply]
     with pytest.raises(GizwitsCloudError):
         await getattr(client, call)()
+
+
+@pytest.mark.parametrize("attr", [[1], "x", 5])
+async def test_status_with_unreadable_attributes(client, server, attr) -> None:
+    server.queue["devdata"] = [{"did": "d", "attr": attr}]
+    with pytest.raises(GizwitsCloudError, match="cannot be read"):
+        await client.async_get_device_status()
+
+
+async def test_status_without_attributes(client, server) -> None:
+    server.queue["devdata"] = [{"did": "d", "attr": None}, {}]
+    assert await client.async_get_device_status() == {"did": "d", "attr": None}
+    assert await client.async_get_device_status() == {}
+
+
+async def test_reads_of_another_device(client, server) -> None:
+    await client.async_get_device_status("other")
+    await client.async_is_online("other")
+    assert server.paths()[1:] == ["/app/devdata/other/latest", "/app/devices/other"]
 
 
 async def test_requests_have_a_time_limit(client, server) -> None:
@@ -247,7 +286,25 @@ async def test_list_devices_reads_all_pages_and_keeps_known_keys(client, server)
         {"did": "pump", "product_key": GYRE, "name": "", "is_online": True},
     ]
     assert [dict(url.query) for _, url, _ in server.calls[1:]] == [
-        {"limit": "20", "skip": "0"}, {"limit": "20", "skip": "20"},
+        {"limit": "20", "skip": "0"}, {"limit": "20", "skip": "20"}, {"limit": "20", "skip": "26"},
+    ]
+    assert len(await client.async_list_devices(every=True)) == 26
+
+
+async def test_list_devices_reads_on_after_a_short_page(client, server) -> None:
+    server.queue["bindings"] = [
+        {"devices": [device("a"), device("b")]}, {"devices": [device("c")]}, {"devices": []},
+    ]
+    assert [dev["did"] for dev in await client.async_list_devices()] == ["a", "b", "c"]
+
+
+async def test_list_devices_skips_what_is_not_a_device(client, server) -> None:
+    server.devices = [
+        None, "x", {}, device(""), {"did": 5, "product_key": E8}, device("odd", key=["x"]),
+        {"did": "e8", "product_key": E8, "dev_alias": 7},
+    ]
+    assert await client.async_list_devices() == [
+        {"did": "e8", "product_key": E8, "name": "7", "is_online": None},
     ]
 
 
@@ -261,10 +318,11 @@ async def test_list_devices_stops_when_the_server_repeats_a_page(client, server)
 async def test_discover_never_takes_a_foreign_device(client, server) -> None:
     server.devices = [device("foreign", key="foreign")]
     with pytest.raises(GizwitsCloudDeviceNotFoundError):
-        await client.async_validate()
-    server.devices.append(device("e8", alias="Left"))
-    assert await client.async_validate(known_keys=frozenset({E8})) == "e8"
-    assert (client.did, client.product_key, client.device_name) == ("e8", E8, "Left")
+        await client.async_discover_device()
+    server.devices += [device("pump", GYRE), device("e8")]
+    assert await client.async_discover_device(known_keys=frozenset({E8})) == "e8"
+    assert client.did == "e8"
+    assert await client.async_discover_device() == "pump"
 
 
 # -- 8: online -------------------------------------------------------------
@@ -286,7 +344,7 @@ async def test_is_online(client, server, reply, online) -> None:
 async def test_logs_hold_no_private_data(client, server, caplog) -> None:
     caplog.set_level(logging.DEBUG, logger=cloud_module.__name__)
     server.devices = [device("did-1234", alias="Bedroom")]
-    await client.async_validate()
+    await client.async_discover_device()
     await client.async_get_device_status()
     await client.async_set_attrs({"channel_1": 77})
     server.queue["login"] = [(400, {"error_code": 9020, "detail": "me@example.com"})]

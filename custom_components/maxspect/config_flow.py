@@ -236,9 +236,9 @@ class MaxspectConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     async def _async_list_devices(
-        self, account: Mapping[str, Any], errors: dict[str, str]
+        self, account: Mapping[str, Any], errors: dict[str, str], every: bool = False
     ) -> list[dict[str, Any]]:
-        """Return the known devices of the account. A failure goes into errors."""
+        """Return the devices of the account. A failure goes into errors."""
         cloud = GizwitsCloudClient(
             app_id=GIZWITS_APP_ID,
             username=account[CONF_CLOUD_USERNAME],
@@ -247,7 +247,7 @@ class MaxspectConfigFlow(ConfigFlow, domain=DOMAIN):
             session=async_get_clientsession(self.hass),
         )
         try:
-            return await cloud.async_list_devices()
+            return await cloud.async_list_devices(every)
         except GizwitsCloudAuthError as err:
             _LOGGER.warning("Cloud login failed: %s", err)
             errors["base"] = "cloud_auth_failed"
@@ -321,7 +321,8 @@ class MaxspectConfigFlow(ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             data = {**entry.data, **user_input}
-            devices = await self._async_list_devices(data, errors)
+            # Every device: the product of an older entry may be one we do not know.
+            devices = await self._async_list_devices(data, errors, every=True)
             did = entry.data.get(CONF_CLOUD_DID)
             if not errors and not any(did in (None, "", dev["did"]) for dev in devices):
                 errors["base"] = "wrong_account"
