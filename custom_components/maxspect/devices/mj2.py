@@ -32,7 +32,7 @@ PHOTO_PRESETS = {
 }
 MOON_COLORS = {"Blue": (1, 0), "Warm white": (0, 1)}
 BLOBS = {
-    "auto": 266, "channel_all": 3, "display": 8, "energy_saving": 10, "FW_Version": 8, "moon": 7,
+    "auto": 266, "display": 8, "energy_saving": 10, "FW_Version": 8, "moon": 7,
     "photo_lighting": 8, "quick_display": 3, "serial_number": 10, "time": 7,
 }
 LABELS = {"energy_saving": "acclimation settings", "moon": "moonlight settings", "Tc": "color temperature"}
@@ -59,6 +59,15 @@ def _is(attrs: Attrs, name: str, index: int, value: int) -> bool | None:
 def _demo_runs(attrs: Attrs) -> bool | None:
     mode = _byte(attrs, "quick_display", 0)
     return None if mode is None else mode > 0
+
+
+def _demo_blocks(attrs: Attrs) -> bool:
+    """A loop, or a single run started from here that is not over yet.
+
+    The lamp may report a single run for ever: the app sends no stop when one ends.
+    """
+    mode = _byte(attrs, "quick_display", 0)
+    return mode == 2 or (mode != 0 and dt_util.now().timestamp() < attrs.get("_demo_until", 0))
 
 
 def _mode_choice(attrs: Attrs) -> str | None:
@@ -165,7 +174,7 @@ def _need(attrs: Attrs, *modes: int) -> None:
         refuse("The mode of the lamp is not known yet. Try again later.")
     if mode == OFF:
         refuse("The lamp is off. Turn it on first.")
-    if _demo_runs(attrs):
+    if _demo_blocks(attrs):
         refuse("The demo is running. Stop it first.")
     if modes and mode not in modes:
         refuse(f"Set the mode to {' or '.join(MODE_NAMES[mode] for mode in modes)} first.")
@@ -221,6 +230,9 @@ def _is_on(attrs: Attrs) -> bool | None:
 
 def _power(attrs: Attrs, on: bool) -> Changes:
     if not on:
+        if _demo_blocks(attrs):
+            # Off goes first, so that a failed stop cannot prevent it.
+            return [{"MODE": OFF, "_demo_until": 0}, {"quick_display": bytes(3)}]
         return {"MODE": OFF}
     if _is_on(attrs):
         _need(attrs)
@@ -292,10 +304,18 @@ def _set_acclimation_setting(attrs: Attrs, index: int, value: float) -> Changes:
     return _patch(attrs, "energy_saving", {index: round(value)}) | kept
 
 
+def _demo(start: time, loop: bool) -> dict[str, Any]:
+    seconds = (_DAY - start.hour * 60 - start.minute) / 8  # a whole day takes 3 minutes
+    return {
+        "quick_display": bytes((2 if loop else 1, start.hour, start.minute)),
+        "_demo_until": 0 if loop else dt_util.now().timestamp() + seconds,
+    }
+
+
 def _set_demo(attrs: Attrs, on: bool) -> Changes:
-    if on or not _demo_runs(attrs):
-        _need(attrs, AUTO)
-    return {"quick_display": bytes((on, 0, 0))}
+    if on:
+        return _start_demo(attrs, {"time": time(0), "loop": False})
+    return {"quick_display": bytes(3), "_demo_until": 0}
 
 
 def _clock(now: datetime) -> dict[str, Any]:
@@ -370,11 +390,15 @@ def _adjust_schedule(attrs: Attrs, data: dict[str, Any]) -> Changes:
 
 
 def _adjust_brightness(attrs: Attrs, data: dict[str, Any]) -> Changes:
+    # The app sends channel_all. The lamp would then have levels that are not known here until the next poll.
     _need(attrs, MANUAL)
-    # shortcut: the stored channel levels stay old until the next poll, so a channel change before it undoes this;
-    # let the coordinator read the lamp after this write when that proves a problem.
-    change = data["brightness"]
-    return {"channel_all": bytes((1, change > 0, abs(change)))}
+    return {
+        "Tc": _tc(attrs),
+        **{
+            name: min(max(_known(attrs, name, 100) + data["brightness"], 0), 100)
+            for name in (f"channel_{channel}" for channel in COLORS)
+        },
+    }
 
 
 def _set_photo_light(attrs: Attrs, data: dict[str, Any]) -> Changes:
@@ -388,10 +412,12 @@ def _preview_light(attrs: Attrs, data: dict[str, Any]) -> Changes:
 
 
 def _start_demo(attrs: Attrs, data: dict[str, Any]) -> Changes:
+    wanted = _demo(data["time"], data["loop"])
+    if attrs.get("MODE") == AUTO and _demo_blocks(attrs):
+        return wanted
+    _need(attrs, AUTO)
     # The app offers loop and position only while a demo runs, so it always starts a plain one first.
-    start = _set_demo(attrs, True)
-    wanted = {"quick_display": bytes((2 if data["loop"] else 1, data["time"].hour, data["time"].minute))}
-    return start if wanted == start else [start, wanted]
+    return wanted if wanted["quick_display"] == b"\1\0\0" else [_demo(time(0), False), wanted]
 
 
 def _whole(low: int, high: int) -> vol.All:

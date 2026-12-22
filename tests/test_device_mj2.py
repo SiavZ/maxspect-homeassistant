@@ -13,6 +13,8 @@ from custom_components.maxspect.devices.base import Button, Number, Select, Sens
 from custom_components.maxspect.devices.mj2 import PRODUCT
 
 NOW = datetime(2026, 12, 22, 15, 4, 5, tzinfo=dt_util.UTC)
+STAMP = NOW.timestamp()
+LOOP = {"quick_display": b"\2\0\0"}
 CHANNELS = {"channel_1": 10, "channel_2": 20, "channel_3": 30, "channel_5": 50, "channel_7": 70, "channel_8": 80}
 
 
@@ -105,7 +107,10 @@ def test_control_only_works_in_its_mode(name) -> None:
         attrs = lamp(mode)
         if mode in modes - {2}:
             assert call(attrs)
-            assert "demo" in refused(call, attrs | {"quick_display": b"\1\0\0"})
+            if name in ("demo", "start_demo"):
+                assert call(attrs | LOOP)
+            else:
+                assert "demo" in refused(call, attrs | LOOP)
             assert call(without(attrs, "quick_display"))
         else:
             message = refused(call, attrs)
@@ -134,9 +139,11 @@ def test_power_on(attrs, expected) -> None:
 
 
 def test_power_off_always_works() -> None:
-    for attrs in ({}, *(lamp(mode, quick_display=b"\2\0\0") for mode in range(10))):
+    for attrs in ({}, *(lamp(mode) for mode in range(10))):
         assert PRODUCT.power(attrs, False) == {"MODE": 2}
-    refused(PRODUCT.power, lamp(quick_display=b"\1\0\0"), True)
+        # Off first: a failed stop must not prevent it
+        assert PRODUCT.power(attrs | LOOP, False) == [{"MODE": 2, "_demo_until": 0}, {"quick_display": bytes(3)}]
+    refused(PRODUCT.power, lamp(**LOOP), True)
 
 
 def test_is_on_and_remember() -> None:
@@ -188,7 +195,7 @@ def test_plain_switches() -> None:
     for on in (True, False):
         assert write(Switch, "auto_switch", lamp(0), on) == {"jump_btn": on}
         assert write(Switch, "photo_auto_return", lamp(3), on) == {"BK2": on}
-        for attrs in ({}, lamp(2), lamp(quick_display=b"\1\0\0")):
+        for attrs in ({}, lamp(2), lamp(**LOOP)):
             assert write(Switch, "key_sound", attrs, on) == {"BK1": on}
     assert read(Switch, "auto_switch", jump_btn=True) is True
     assert read(Switch, "photo_auto_return", BK2=False) is False
@@ -196,11 +203,15 @@ def test_plain_switches() -> None:
 
 
 @pytest.mark.parametrize(("change", "expected"), [
-    (10, "01010A"), (-25, "010019"), (0, "010000"), (100, "010164"), (-100, "010064"),
+    # The levels the app shows after it saved: Mj2manualPowerActivity.java:885-965, also for a channel at 0
+    (10, [10, 30, 40, 60, 80, 90]), (-25, [0, 0, 5, 25, 45, 55]), (0, [0, 20, 30, 50, 70, 80]),
+    (100, [100] * 6), (-100, [0] * 6),
 ])
 def test_adjust_brightness(change, expected) -> None:
-    # Mj2manualPowerActivity.java:806-822
-    assert act("adjust_brightness", lamp(0), brightness=change) == {"channel_all": bytes.fromhex(expected)}
+    attrs = lamp(0, channel_1=0)
+    assert act("adjust_brightness", attrs, brightness=change) == {"Tc": 4, **dict(zip(CHANNELS, expected))}
+    for name in ("Tc", *CHANNELS):
+        refused(act, "adjust_brightness", without(attrs, name), brightness=change)
 
 
 # --- photo -------------------------------------------------------------------
@@ -284,9 +295,22 @@ def test_acclimation_refuses_unknown_values() -> None:
     assert write(Switch, "acclimation", empty, False) == {"energy_saving": bytes([0] * 7 + [5, 50, 0])}
 
 
+@pytest.mark.parametrize(("key", "at", "low", "high"), [
+    ("acclimation_days", 7, 5, 30), ("acclimation_start", 8, 50, 90),
+])
+def test_acclimation_ranges(key, at, low, high) -> None:
+    number = entity(Number, key)
+    assert (number.native_min_value, number.native_max_value) == (low, high)
+    for value, shown in ((low - 1, None), (low, low), (high, high), (high + 1, None)):
+        data = bytearray(10)
+        data[at] = value
+        assert number.read({"energy_saving": bytes(data)}) == shown
+
+
 @pytest.mark.parametrize(("days", "start", "left", "percent"), [
     # SetE8AdaptModeDialog.java:119-137: 100 - ((100 - start) / days) * left, rounded
-    (10, 60, 10, 60), (10, 60, 5, 80), (10, 60, 0, 100), (30, 50, 7, 88), (0, 60, 5, 60), (10, 60, 200, 0),
+    (10, 60, 10, 60), (10, 60, 5, 80), (10, 60, 0, 100), (30, 50, 7, 88), (30, 50, 5, 92), (0, 60, 5, 60),
+    (10, 60, 200, 0),
 ])
 def test_acclimation_progress(days, start, left, percent) -> None:
     attrs = {"energy_saving": bytes([3, 0, 0, 0, 0, 0, 0, days, start, left])}
@@ -332,6 +356,7 @@ def test_schedule_goes_round(count) -> None:
     (auto("0C01" "01083C0102030005000708"), None),
     (auto("0C01" "0108006502030005000708"), None),
     (bytes([255]) * 266, None),
+    (auto("0C19"), None),  # 25 points do not fit in the value
 ])
 def test_schedule_read(value, count) -> None:
     attrs = {} if value is None else {"auto": value}
@@ -366,6 +391,11 @@ def test_adjust_schedule(change, expected) -> None:
 def test_adjust_schedule_refusals() -> None:
     for change in (720, -711, -1439, 1439):
         refused(act, "adjust_schedule", lamp(auto=DAY), stretch=change)
+    # 5 minutes between the last points would go past one day
+    late = auto(
+        "2D04" "0100000000000000000000" "0217320000000000000000" "0317330000000000000000" "0417340000000000000000"
+    )
+    refused(act, "adjust_schedule", lamp(auto=late), stretch=7)
     one = auto("0C01" "0108000102030005000708")
     refused(act, "adjust_schedule", lamp(auto=one), stretch=10)
     same = auto("1702" "0108000102030005000708" "0208000102030005000708")
@@ -432,16 +462,41 @@ def test_preview_light() -> None:
 def test_demo() -> None:
     # Mj2AutoPowerActivity.java:2485-2512 (start), 795-920 and 2522-2577 (loop, position);
     # GosMJ2CloudLightControlActivity.java:3181-3211 (stop)
-    start, stop = {"quick_display": b"\1\0\0"}, {"quick_display": b"\0\0\0"}
+    start = {"quick_display": b"\1\0\0", "_demo_until": STAMP + 180}
+    loop = {"quick_display": b"\2\0\0", "_demo_until": 0}
+    noon = {"quick_display": b"\1\x0c\0", "_demo_until": STAMP + 90}
+    stop = {"quick_display": b"\0\0\0", "_demo_until": 0}
     assert write(Switch, "demo", lamp(), True) == start
-    assert write(Switch, "demo", lamp(), False) == stop
-    refused(write, Switch, "demo", lamp(0), False)
-    for mode in range(10):
-        assert write(Switch, "demo", lamp(mode, quick_display=b"\2\5\6"), False) == stop
+    for attrs in ({}, *(lamp(mode, quick_display=bytes([n, 5, 6])) for mode in range(10) for n in range(3))):
+        assert write(Switch, "demo", attrs, False) == stop
     assert act("start_demo", lamp()) == start
-    assert act("start_demo", lamp(), loop=True) == [start, {"quick_display": b"\2\0\0"}]
-    assert act("start_demo", lamp(), time="13:45") == [start, {"quick_display": bytes([1, 13, 45])}]
+    assert act("start_demo", lamp(), loop=True) == [start, loop]
+    assert act("start_demo", lamp(), time="12:00") == [start, noon]
+    # While one runs, only the wanted form: Mj2AutoPowerActivity.java:2522-2577
+    for running in (start, loop):
+        assert act("start_demo", lamp(**running)) == start
+        assert act("start_demo", lamp(**running), loop=True) == loop
+        assert act("start_demo", lamp(**running), time="12:00") == noon
+        refused(act, "start_demo", lamp(0, **running))
     assert [read(Switch, "demo", quick_display=bytes([n, 0, 0])) for n in range(3)] == [False, True, True]
+
+
+@pytest.mark.parametrize(("state", "until", "blocks"), [
+    (1, STAMP + 1, True), (1, STAMP, False), (1, 0, False),
+    (1, None, False),  # started on the phone; the lamp may report it for ever
+    (2, None, True), (2, 0, True), (0, STAMP + 1, False), (None, STAMP + 1, True),
+])
+def test_which_demo_blocks(state, until, blocks) -> None:
+    attrs = without(lamp(), "quick_display")
+    if state is not None:
+        attrs["quick_display"] = bytes([state, 0, 0])
+    if until is not None:
+        attrs["_demo_until"] = until
+    if blocks:
+        refused(write, Select, "mode", attrs, "Manual")
+    else:
+        assert write(Select, "mode", attrs, "Manual") == {"MODE": 0}
+    assert isinstance(PRODUCT.power(attrs, False), list) == blocks
 
 
 # --- output, clock, device page ----------------------------------------------
@@ -454,6 +509,8 @@ def test_output() -> None:
     assert outputs(**lamp(0), channel_4=0, channel_6=0) == [10, 20, 30, 0, 50, 0, 70, 80]
     # 15:04 between 08:30 and 20:00: 394 of 690 minutes passed, straight line to 0
     assert outputs(**lamp(1)) == [4, 8, 12, 0, 17, 0, 21, 25]
+    unsorted = auto("1702" "0114000000000000000000" "02081E0A141E002800323C")
+    assert outputs(**lamp(1, auto=unsorted)) == [4, 8, 12, 0, 17, 0, 21, 25]
     assert outputs(**lamp(1, auto=bytes(266))) == [0] * 8
     assert outputs(**without(lamp(1), "auto")) == [None] * 8
     assert outputs(**lamp(2)) == [0] * 8
@@ -467,7 +524,7 @@ def test_clock_and_identify() -> None:
     # GosMJ2CloudLightControlActivity.java:4051-4057, DevicesFragment.java:3052-3064
     clock = {"time": bytes.fromhex("011A0C160F0405")}
     assert PRODUCT.clock(NOW) == clock
-    for attrs in ({}, lamp(2), lamp(quick_display=b"\1\0\0")):
+    for attrs in ({}, lamp(2), lamp(**LOOP)):
         assert write(Button, "sync_clock", attrs) == clock
         assert write(Button, "identify", attrs) == {"identification": True}
 
@@ -478,6 +535,9 @@ def test_info() -> None:
         "model": "L260 marine", "serial_number": "AB12", "sw_version": "V1.02",
     }
     assert PRODUCT.info({"product": 9, "serial_number": bytes(10)}) == {"model": "L260/L290"}
+    assert [PRODUCT.info({"product": n})["model"] for n in range(4)] == [
+        "L290 marine", "L290 freshwater", "L260 marine", "L260 freshwater",
+    ]
 
 
 # --- the whole product -------------------------------------------------------
