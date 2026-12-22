@@ -1,6 +1,7 @@
 """L165 light. Expected bytes come from the app's code; the file and line are next to them."""
 
 from datetime import datetime
+import json
 import random
 
 import pytest
@@ -83,6 +84,53 @@ def refused(call, *args, **kwargs):
     return str(err.value)
 
 
+# --- what the lamp has -------------------------------------------------------
+
+def test_wire_types() -> None:
+    # Live schema of product 401dff8180744f02b071f476edf6363b. All other names in use are uint8.
+    assert PRODUCT.blobs == {
+        "auto": 255, "display": 6, "quick_display": 7, "time": 6, "other": 255, "serial_number": 12,
+    }
+    assert PRODUCT.bools == {"temperature"}
+    assert not (PRODUCT.floats or PRODUCT.enums or PRODUCT.texts)
+
+
+def test_wire_round_trip() -> None:
+    values = pytest.importorskip("custom_components.maxspect.devices.values", reason="comes with the core branch")
+    raw = {"mode": 3, "temperature": True, "quick_display": "0100030000012b"}
+    known = {"mode": 3, "temperature": True, "quick_display": b"\1\0\3\0\0\1\x2b"}
+    assert values.decode(PRODUCT, raw) == known
+    assert values.encode(PRODUCT, known) == raw
+
+
+@pytest.mark.parametrize(("edition", "channel_3", "colors"), [
+    ("regular", "Royal Blue + Cool White", ["12000K", "16000K", "20000K"]),
+    ("blue", "Deep Blue", ["Blue SPS", "Blue LPS"]),
+])
+def test_names_limits_and_options(edition, channel_3, colors) -> None:
+    attrs = lamp(_edition=edition)
+    entities = [e for e in PRODUCT.entities if e.exists(attrs)]
+    assert all(e.usable(attrs) for e in entities)
+    # Channels: 0-100 in the live schema, names in values-en/strings.xml:37, 348, 519, 802, 1218, 1222, 1313.
+    assert {e.key: (e.name, e.native_min_value, e.native_max_value) for e in entities if type(e) is Number} == {
+        "channel_1": ("UV + Violet", 0, 100),
+        "channel_2": ("Blue", 0, 100),
+        "channel_3": (channel_3, 0, 100),
+        "channel_4": ("Green", 0, 100),
+        "channel_5": ("Warm White", 0, 100),
+        "channel_6": ("Red", 0, 100),
+        # moonlight_model_dialog_layout.xml:155-156, AdaptModelDialog.java:62-75
+        "moonlight_brightness": ("Moonlight brightness", 1, 5),
+        "acclimation_days": ("Acclimation duration", 5, 30),
+        "acclimation_start": ("Acclimation initial intensity", 50, 90),
+    }
+    assert {e.key: (e.name, e.options) for e in entities if type(e) is Select} == {
+        "mode": ("Mode", ["Manual", "Auto"]),
+        "color_temperature": ("Color temperature mode", colors),
+        "moonlight_color": ("Moonlight color", ["Blue", "Warm White"]),
+    }
+
+
 # --- light values ------------------------------------------------------------
 
 @pytest.mark.parametrize("color", COLOR_BYTES)
@@ -146,6 +194,11 @@ def test_moonlight(mode, moon, kind, key, value, start, sent) -> None:
     assert write(kind, key, attrs, value) == {"other": changed(attrs["other"], start, sent)}
 
 
+@pytest.mark.parametrize("level", [-1, 6, 9])
+def test_moonlight_level_is_checked(level) -> None:
+    refused(write, Number, "moonlight_brightness", lamp(), level)
+
+
 def test_moonlight_preview_stops_itself() -> None:
     attrs = lamp()
     sent = write(Button, "moonlight_preview", attrs)
@@ -173,7 +226,10 @@ def test_moonlight_preview_stops_itself() -> None:
 def test_acclimation(stored, key, value, sent) -> None:
     attrs = lamp(mode=1, other=other(acclimation=stored))
     kind = Switch if key == "acclimation" else Number
-    assert write(kind, key, attrs, value) == {"other": changed(attrs["other"], 18, sent)}
+    after = write(kind, key, attrs, value)
+    assert after == {"other": changed(attrs["other"], 18, sent)}
+    # Not "0 days left" while the lamp has not filled in its part.
+    assert read(Sensor, "acclimation_days_left", after) is read(Sensor, "acclimation_intensity", after) is None
 
 
 # --- mode, power, preview, clock ---------------------------------------------
@@ -190,7 +246,9 @@ def test_mode_and_power() -> None:
         assert PRODUCT.power({"mode": 3, "_last_mode": last}, True) == {"mode": mode}
     # Off works in any state.
     for attrs in ({}, lamp(), lamp(_preview_until=NOW.timestamp() + 60)):
-        assert PRODUCT.power(attrs, False) == {"mode": 3}
+        off = PRODUCT.power(attrs, False)
+        assert off == {"mode": 3, "_preview_until": 0}
+        assert PRODUCT.power(attrs | off, True) == {"mode": 0}
 
 
 def test_schedule_preview() -> None:
@@ -203,6 +261,30 @@ def test_schedule_preview() -> None:
         "quick_display": bytes.fromhex("02000300000000"), "_preview_until": 0,
     }
     assert write(Select, "mode", lamp(_preview_until=NOW.timestamp()), "Auto") == {"mode": 1}
+
+
+def test_start_demo() -> None:
+    # GosCloudLightAutoFragment.java:2342-2385: mode 0 once, 1 loop; minute of the day / 8 as minute and second
+    def demo(text, until):
+        return {"quick_display": bytes.fromhex(text), "_preview_until": until}
+
+    now, attrs = NOW.timestamp(), lamp(mode=1)
+    start = demo("00000300000000", now + 180)
+    assert act("start_demo", attrs) == act("start_demo", attrs, time="00:07") == start
+    assert act("start_demo", attrs, time="13:45") == [start, demo("0000030000012B", now + 77)]
+    assert act("start_demo", attrs, time="23:59") == [start, demo("0000030000023B", now + 1)]
+    for time, sent in (("00:00", "01000300000000"), ("13:45", "0100030000012B")):
+        first, loop = act("start_demo", attrs, time=time, loop=True)
+        until = loop["_preview_until"]
+        assert (first, loop) == (start, demo(sent, until))
+        assert until > now + 10**9 and json.dumps(until, allow_nan=False)
+
+
+def test_preview_stopped_on_the_phone() -> None:
+    attrs = lamp(_preview_until=NOW.timestamp() + 60)
+    assert write(Select, "mode", attrs | {"quick_display": bytes.fromhex("02000300000000")}, "Auto") == {"mode": 1}
+    for running in ("00000300000000", "01000300000000", "02"):
+        refused(write, Select, "mode", attrs | {"quick_display": bytes.fromhex(running)}, "Auto")
 
 
 def test_clock() -> None:
@@ -309,15 +391,17 @@ WRITES = {
     "days": lambda a: write(Number, "acclimation_days", a, 7),
     "start": lambda a: write(Number, "acclimation_start", a, 70),
     "schedule preview": lambda a: write(Button, "schedule_preview", a),
+    "start_demo": lambda a: act("start_demo", a, loop=True),
     "set_schedule": lambda a: act("set_schedule", a, points=POINTS),
     "preview_light": lambda a: act("preview_light", a, values=[1] * 6),
     "easy_setup": lambda a: act("easy_setup", a, mode="manual", species="sps"),
 }
 MODES = {  # the modes in which each write is allowed
-    "mode": {0, 1, 2, 3}, "power on": {None, 0, 1, 2, 3}, "channel": {0},
-    **dict.fromkeys(("color", "moonlight", "moonlight off", "moon color", "moon level", "lunar", "moon preview",
-                     "easy_setup"), {0, 1}),
-    **dict.fromkeys(("acclimation", "days", "start", "schedule preview", "set_schedule", "preview_light"), {1}),
+    "mode": {0, 1, 2, 3, 77}, "power on": {None, 0, 1, 2, 3, 77}, "easy_setup": {0, 1, 2, 77}, "channel": {0},
+    **dict.fromkeys(("color", "moonlight", "moonlight off", "moon color", "moon level", "lunar", "moon preview"),
+                    {0, 1}),
+    **dict.fromkeys(("acclimation", "days", "start", "schedule preview", "start_demo", "set_schedule",
+                     "preview_light"), {1}),
 }
 
 
@@ -327,7 +411,7 @@ def test_mode_rules(name) -> None:
         attrs = lamp(mode=mode)
         if mode is None:
             del attrs["mode"]
-        if mode in MODES[name] or (mode == 77 and 3 in MODES[name]):
+        if mode in MODES[name]:
             assert WRITES[name](attrs)
         else:
             message = refused(WRITES[name], attrs)
@@ -338,13 +422,13 @@ def test_mode_rules(name) -> None:
 @pytest.mark.parametrize("name", WRITES)
 def test_blocked_while_schedule_preview_runs(name) -> None:
     attrs = lamp(mode=min(MODES[name] - {None}), _preview_until=NOW.timestamp() + 1)
-    if name in ("color", "schedule preview"):
+    if name in ("color", "schedule preview", "start_demo"):
         assert WRITES[name](attrs)
     else:
         assert "preview" in refused(WRITES[name], attrs)
 
 
-@pytest.mark.parametrize("name", WRITES.keys() - {"mode", "power on", "schedule preview"})
+@pytest.mark.parametrize("name", WRITES.keys() - {"mode", "power on", "schedule preview", "start_demo"})
 @pytest.mark.parametrize("value", [None, b"", bytes(254), bytes(256), "00" * 255])
 def test_other_must_be_known(name, value) -> None:
     refused(WRITES[name], lamp(mode=min(MODES[name]), other=value))
@@ -354,7 +438,7 @@ def test_other_must_be_known(name, value) -> None:
     *(("channel", {"mode": 0, "channel_4": value}) for value in (None, 101, -1)),
     *(("color", {"mode": 0, "channel_4": value}) for value in (None, 101)),
     *((name, {"mode": 1, "auto": value})
-      for name in ("color", "schedule preview")
+      for name in ("color", "schedule preview", "start_demo")
       for value in (None, bytes(255), bytes(254), b"\x76\x0d" + bytes(253), b"\x01\x00" + bytes(253))),
     *((name, {"mode": mode, "other": other(color=5)})
       for name, mode in (("channel", 0), ("set_schedule", 1), ("preview_light", 1))),
@@ -386,6 +470,10 @@ def test_reads() -> None:
     off = {"other": other(moon=(0, 0, 0), acclimation=(0, 14, 60, 9, 71), day=0)}
     for key in ("acclimation_days_left", "acclimation_intensity", "lunar_day"):
         assert read(Sensor, key, off) is None
+    assert [read(Sensor, "lunar_day", {"other": other(day=day)}) for day in (1, 30, 31)] == [1, 30, None]
+    # On the last day 0 days left is a real value.
+    last = {"other": other(acclimation=(1, 14, 60, 0, 99))}
+    assert read(Sensor, "acclimation_days_left", last) == 0
     hidden = {e.key for e in PRODUCT.entities if e.exists(off) and not e.usable(off)}
     assert hidden == {
         "moonlight_color", "moonlight_brightness", "moonlight_lunar_cycle", "moonlight_preview",
@@ -408,6 +496,8 @@ def test_odd_schedules() -> None:
     # The app can store 24:00 (QuicklySetUpActivity5.java:306-314).
     midnight = bytes.fromhex("0A01" "011800010203040506").ljust(255, b"\0")
     assert sensor.extra({"auto": midnight}) == {"points": [{"time": "00:00", "values": [1, 2, 3, 4, 5, 6]}]}
+    unsorted = bytes.fromhex("1302" "010800010203040506" "021800060504030201").ljust(255, b"\0")
+    assert [point["time"] for point in sensor.extra({"auto": unsorted})["points"]] == ["00:00", "08:00"]
     assert sensor.read({"auto": bytes(255)}) == 0
     for bad in ("011801000000000000", "01083C000000000000", "010800650000000000", "011900000000000000"):
         attrs = {"auto": bytes.fromhex("0A01" + bad).ljust(255, b"\0")}

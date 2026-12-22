@@ -44,6 +44,7 @@ _COLOR, _MOON, _MOON_DEMO, _ACCLIMATION = 1, 9, 13, 18
 _LUNAR_DAY = 25
 
 _DEMO_SECONDS = 180
+_NO_END = 10**11  # A Unix time far away: infinity is not valid JSON.
 _MOON_DEMO_SECONDS = 10
 
 
@@ -70,6 +71,11 @@ def _moon_on(attrs: Attrs) -> bool | None:
 
 def _acclimating(attrs: Attrs) -> bool | None:
     return _flag(attrs, _ACCLIMATION + 1)
+
+
+def _acclimation_now(attrs: Attrs, index: int) -> int | None:
+    # Every acclimation write clears both bytes until the lamp fills them again. The intensity is never really 0.
+    return _byte(attrs, index) if _acclimating(attrs) and _byte(attrs, _ACCLIMATION + 5) else None
 
 
 def _moon_color(attrs: Attrs) -> str | None:
@@ -154,11 +160,15 @@ def _serial(attrs: Attrs) -> dict[str, str]:
 # --- conditions --------------------------------------------------------------
 
 def _need_no_preview(attrs: Attrs) -> None:
+    demo = _blob(attrs, "quick_display")
+    if demo and demo[0] == 2:  # stopped, maybe on the phone
+        return
     if (attrs.get("_preview_until") or 0) > dt_util.utcnow().timestamp():
         refuse("A schedule preview is running. Stop it first.")
 
 
 def _need_mode(attrs: Attrs, *modes: int) -> None:
+    """Refuse unless the lamp is in one of the modes. None given: any mode but off."""
     mode = attrs.get("mode")
     if mode in modes:
         return
@@ -166,7 +176,8 @@ def _need_mode(attrs: Attrs, *modes: int) -> None:
         refuse("The mode of the lamp is not known yet. Try again later.")
     if mode == OFF:
         refuse("The lamp is off. Turn it on first.")
-    refuse(f"Select {' or '.join(MODES[mode] for mode in modes)} mode first.")
+    if modes:
+        refuse(f"Select {' or '.join(MODES[mode] for mode in modes)} mode first.")
 
 
 # --- building values ---------------------------------------------------------
@@ -220,7 +231,7 @@ def _is_on(attrs: Attrs) -> bool | None:
 
 def _power(attrs: Attrs, on: bool) -> Changes:
     if not on:
-        return {"mode": OFF}
+        return {"mode": OFF, "_preview_until": 0}
     _need_no_preview(attrs)
     last = attrs.get("_last_mode")
     return {"mode": last if last in (MANUAL, AUTO) else MANUAL}
@@ -274,6 +285,8 @@ def _write_moon(
         color = other[_MOON + 2] if other[_MOON + 2] in (0, 1) else 0
     if level is None:
         level = other[_MOON + 3] if other[_MOON + 3] in range(6) else 0
+    elif level not in range(6):
+        refuse("The moonlight brightness must be 1 to 5.")
     if demo:
         return {"other": _other(attrs, _MOON_DEMO, (1, 1, on, color, level))}
     # The last two bytes end a moonlight preview, as in the app.
@@ -347,9 +360,21 @@ def _preview_light(attrs: Attrs, data: dict[str, Any]) -> Changes:
     return {"display": bytes(data["values"]), "other": _other_color(attrs)}
 
 
+def _start_demo(attrs: Attrs, data: dict[str, Any]) -> Changes:
+    # The app offers loop and position only while a demo runs, so a plain start always goes first.
+    start = _start_preview(attrs, None)
+    # One second of the demo is 8 minutes of the day.
+    second = (data["time"].hour * 60 + data["time"].minute) // 8
+    wanted = {
+        "quick_display": bytes((data["loop"], 0, 3, 0, 0, second // 60, second % 60)),
+        "_preview_until": _NO_END if data["loop"] else start["_preview_until"] - second,
+    }
+    return start if wanted == start else [start, wanted]
+
+
 def _easy_setup(attrs: Attrs, data: dict[str, Any]) -> Changes:
     _need_no_preview(attrs)
-    _need_mode(attrs, MANUAL, AUTO)
+    _need_mode(attrs)
     species = data["species"]
     color = data.get("color_temperature")
     if _is_blue(attrs):
@@ -395,6 +420,13 @@ ACTIONS = {
             )
         }),
         build=_preview_light,
+    ),
+    "start_demo": Action(
+        schema=vol.Schema({
+            vol.Optional("loop", default=False): cv.boolean,
+            vol.Optional("time", default=time(0)): cv.time,
+        }),
+        build=_start_demo,
     ),
     "easy_setup": Action(
         schema=vol.Schema({
@@ -494,10 +526,10 @@ ENTITIES: tuple[Described, ...] = (
            write=lambda attrs, value: _write_acclimation(attrs, percent=value)),
     Sensor(key="acclimation_days_left", name="Acclimation days left", entity_category=EntityCategory.DIAGNOSTIC,
            device_class=SensorDeviceClass.DURATION, native_unit_of_measurement=UnitOfTime.DAYS,
-           read=lambda attrs: _byte(attrs, _ACCLIMATION + 4) if _acclimating(attrs) else None),
+           read=lambda attrs: _acclimation_now(attrs, _ACCLIMATION + 4)),
     Sensor(key="acclimation_intensity", name="Acclimation intensity", entity_category=EntityCategory.DIAGNOSTIC,
            native_unit_of_measurement=PERCENTAGE,
-           read=lambda attrs: _byte(attrs, _ACCLIMATION + 5) if _acclimating(attrs) else None),
+           read=lambda attrs: _acclimation_now(attrs, _ACCLIMATION + 5)),
     Sensor(key="schedule", name="Schedule", entity_category=EntityCategory.DIAGNOSTIC,
            read=lambda attrs: None if (points := _points(attrs)) is None else len(points),
            extra=lambda attrs: {} if (points := _points(attrs)) is None else {"points": show_points(points)}),
