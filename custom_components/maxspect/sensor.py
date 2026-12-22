@@ -357,7 +357,7 @@ class MaxspectModelSensor(MaxspectEntity, SensorEntity):
 
 
 class MaxspectWashReminderSensor(MaxspectReportedEntity, SensorEntity):
-    """Wash reminder interval (DP 22, days)."""
+    """Days until the pumps need cleaning (DP 22)."""
 
     _key = "Wash"
     _attr_translation_key = "wash_reminder"
@@ -370,8 +370,7 @@ class MaxspectWashReminderSensor(MaxspectReportedEntity, SensorEntity):
 
     @property
     def native_value(self) -> int | None:
-        val = self.coordinator.data.wash_reminder
-        return val if val > 0 else None
+        return None if self.report_missing else self.coordinator.data.wash_reminder
 
 
 # ---------------------------------------------------------------------------

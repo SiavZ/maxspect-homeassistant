@@ -46,6 +46,7 @@ from .const import (
     DOMAIN,
     GIZWITS_APP_ID,
     GIZWITS_KNOWN_PRODUCT_KEYS,
+    MODE_FEED,
     MODE_OFF,
     MODE_ON,
     MODE_NAMES,
@@ -98,6 +99,8 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         self.online = True
         self._held: dict[str, tuple[Any, float]] = {}
         self._memory: dict[str, Any] = {}
+        # Pump values that are shown but do not come from the pump: read from disk, or only sent.
+        self._unreported: set[str] = set()
         self._cancel_follow_up: CALLBACK_TYPE | None = None
         self._clock_due: datetime | None = None
         self._clock_offset: timedelta | None = None
@@ -152,6 +155,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         return PRODUCT_KEY_TO_DEVICE_TYPE.get(pk, DEVICE_TYPE_GYRE)
 
     def _on_device_push(self) -> None:
+        self._unreported -= self.client.last_report_attrs.keys()
         self._remember_settings(self.client.last_report_attrs)
         self._end_holds(self.client.last_report_attrs)
         reported_mode = _mode_from_report(self.client.last_report_attrs)
@@ -247,13 +251,22 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         state.mode = mode
         state.is_on = mode != MODE_OFF
         state.generic_attrs["Mode"] = mode
+        self._unreported.add("Mode")
         self.async_set_updated_data(state)
 
     # -- Described entities and actions ---------------------------------
 
     def _raw_attrs(self) -> Mapping[str, Any]:
         """The values, as the cloud or the pump writes them, that `attrs` is made from."""
-        return self.client.state.generic_attrs
+        state = self.client.state
+        if self.device_type != DEVICE_TYPE_GYRE:
+            return state.generic_attrs
+        raw = {name: value for name, value in state.generic_attrs.items() if name not in self._unreported}
+        # Off and feeding protect the pump, so telemetry alone is enough for them. Its "on" is not a
+        # mode: a running program shows the same.
+        if state.mode in (MODE_FEED, MODE_OFF):
+            raw["Mode"] = state.mode
+        return raw
 
     @callback
     def async_update_listeners(self) -> None:
@@ -437,6 +450,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             key: value for key, value in attrs.items()
             if fallback or key not in self.client.received_attribute_names
         })
+        self._unreported -= attrs.keys()
         self._remember_settings(attrs, fresh=False)
         self._end_holds(attrs)
         if fallback and _mode_from_report(attrs) is None:
@@ -469,7 +483,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         self.saved_settings = saved.get("settings", {})
         self.settings_received = saved.get("received", {})
         self._memory = saved.get("memory", {})
-        self.client.apply_attributes(self.saved_settings)
+        self._unreported.update(self.client.apply_attributes(self.saved_settings))
 
     def _stored(self) -> dict[str, Any]:
         return {
@@ -486,7 +500,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                 _LOGGER.debug("Ignoring invalid or empty %s program", key)
                 continue
             ranges = {"Time_Feed": (5, 120), "Model_A": (0, 1), "Model_B": (0, 1),
-                      "Wash": (0, 255), "Version_Firmware": (0, 255)}
+                      "Wash": (0, 100), "Version_Firmware": (0, 255)}
             if key in ranges and (
                 type(value) is not int or not ranges[key][0] <= value <= ranges[key][1]
             ):

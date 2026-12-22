@@ -86,7 +86,7 @@
       "feed_duration": { "name": "Feed duration" },
       "model_a":       { "name": "Pump A model" },
       "model_b":       { "name": "Pump B model" },
-      "wash_reminder": { "name": "Wash reminder" },
+      "wash_reminder": { "name": "Cleaning due in" },
       "channel_1":     { "name": "Channel 1" },
       "channel_2":     { "name": "Channel 2" },
       "channel_3":     { "name": "Channel 3" },
