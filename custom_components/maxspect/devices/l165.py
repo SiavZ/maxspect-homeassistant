@@ -134,7 +134,10 @@ def _points(attrs: Attrs) -> Points | None:
         # The app can store 24:00, which is midnight.
         if minute > 59 or hour * 60 + minute > _DAY or max(levels) > 100:
             return None
-        points.append(((hour * 60 + minute) % _DAY, levels))
+        point = ((hour * 60 + minute) % _DAY, levels)
+        # Easy setup of the app stores the middle twice for a day of exactly 4 hours.
+        if point not in points:
+            points.append(point)
     return sorted(points, key=lambda point: point[0])
 
 

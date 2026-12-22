@@ -583,3 +583,11 @@ def test_keys_are_unique() -> None:
     for edition in ("regular", "blue"):
         keys = [(type(e), e.key) for e in PRODUCT.entities if e.exists({"_edition": edition})]
         assert len(keys) == len(set(keys))
+
+
+def test_the_same_point_twice_counts_once() -> None:
+    # QuicklySetUpActivity5.java:295-376: Easy setup stores the middle twice for a day of exactly 4 hours
+    twice = bytes.fromhex("1C03" "010A00000000000000" "020C00646464646464" "030C00646464646464").ljust(255, b"\0")
+    points = entity(Sensor, "schedule").extra({"auto": twice})["points"]
+    assert [point["time"] for point in points] == ["10:00", "12:00"]
+    assert act("set_schedule", lamp(mode=1), points=points)
