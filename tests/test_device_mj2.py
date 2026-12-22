@@ -237,7 +237,7 @@ def test_photo() -> None:
     (Switch, "moonlight_lunar_cycle", True, "0101010002C80C"),
     (Switch, "moonlight_lunar_cycle", False, "0100010002C80C"),
     (Select, "moonlight_color", "Blue", "0100010002C80C"),
-    (Select, "moonlight_color", "Warm white", "0100000102C80C"),
+    (Select, "moonlight_color", "Warm White", "0100000102C80C"),
     (Number, "moonlight_brightness", 5.0, "0100010005C80C"),
 ])
 def test_moon_changes_only_its_bytes(kind, key, value, expected) -> None:

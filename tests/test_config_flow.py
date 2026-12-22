@@ -464,7 +464,7 @@ class TestCloudFlow:
         assert result["step_id"] == "device"
         labels = next(iter(result["data_schema"].schema.values())).container
         assert labels == {
-            LAMP["did"]: "Left - LED L165 (wifi灯) - 0001",
+            LAMP["did"]: "Left - LED L165 - 0001",
             E8_LAMP["did"]: "LED E8 - 0002",
         }
         result = await hass.config_entries.flow.async_configure(

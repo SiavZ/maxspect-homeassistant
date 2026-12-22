@@ -136,5 +136,201 @@
       "pump_level":    { "name": "Pump level" },
       "skimmer_level": { "name": "Skimmer level" }
     }
+  },
+  "services": {
+    "set_schedule": {
+      "name": "Set the light schedule",
+      "description": "Replaces the daily schedule of an L165, L260/L290 or E8 light. The light must be in mode Auto. On the E8, set power saving again afterwards if you use it.",
+      "fields": {
+        "points": {
+          "name": "Time points",
+          "description": "1 to 12 points. Each has a time and either one level for all channels, or one value per channel (L165 and L260/L290: 6, E8: 8), from 0 to 100."
+        },
+        "color_temperature": {
+          "name": "Color temperature",
+          "description": "L165: 12000K, 16000K, 20000K, or for the Blue edition Blue SPS, Blue LPS. L260/L290 and E8: a level from 0 to 9. Leave it out to keep the present one."
+        }
+      }
+    },
+    "easy_setup": {
+      "name": "Easy setup",
+      "description": "Makes the settings of an L165, L260/L290 or E8 light from the kind of animals in the tank, like Easy Setup in the app. Replaces the stored schedule (mode auto) or the channel levels (mode manual).",
+      "fields": {
+        "mode": {
+          "name": "Mode",
+          "description": "Make a schedule (auto) or fixed levels (manual)."
+        },
+        "species": {
+          "name": "Animals",
+          "description": "What lives in the tank."
+        },
+        "color_temperature": {
+          "name": "Color temperature",
+          "description": "L165: 12000K, 16000K, 20000K, or for the Blue edition Blue SPS, Blue LPS. L260/L290 and E8: a level from 0 to 9. Leave it out to keep the present one."
+        },
+        "sunrise": {
+          "name": "Sunrise",
+          "description": "Start of the day, for mode auto. Default: 11:30 for the L165, 06:00 for the others."
+        },
+        "sunset": {
+          "name": "Sunset",
+          "description": "End of the day, for mode auto, at least 4 hours after sunrise. Default: 21:00 for the L165, 18:00 for the others."
+        }
+      }
+    },
+    "adjust_schedule": {
+      "name": "Adjust the light schedule",
+      "description": "Changes the whole stored schedule of an L260/L290 or E8 light, which must be in mode Auto. Give one of the fields.",
+      "fields": {
+        "brightness": {
+          "name": "Brightness",
+          "description": "Makes every point brighter or darker."
+        },
+        "move": {
+          "name": "Move",
+          "description": "Moves the whole schedule later, or earlier with a negative number."
+        },
+        "stretch": {
+          "name": "Stretch",
+          "description": "Makes the day longer, or shorter with a negative number."
+        }
+      }
+    },
+    "adjust_brightness": {
+      "name": "Adjust the brightness",
+      "description": "Makes all channels of an L260/L290 or E8 light brighter or darker. The light must be in mode Manual.",
+      "fields": {
+        "brightness": {
+          "name": "Brightness",
+          "description": "The change."
+        }
+      }
+    },
+    "set_cloud_pattern": {
+      "name": "Set the cloud pattern",
+      "description": "Lets an E8 light follow the daylight of a reef. Replaces the stored schedule. The light must be in mode Auto, with no other auto programme on.",
+      "fields": {
+        "season": {
+          "name": "Season",
+          "description": "The season at the reef."
+        },
+        "region": {
+          "name": "Reef",
+          "description": "Where the reef is. Leave it out to use your own sunrise and sunset."
+        },
+        "sunrise": {
+          "name": "Sunrise",
+          "description": "Your own sunrise. Give it together with sunset."
+        },
+        "sunset": {
+          "name": "Sunset",
+          "description": "Your own sunset. Give it together with sunrise."
+        }
+      }
+    },
+    "set_photo_light": {
+      "name": "Set the photo light",
+      "description": "Sets the light of an L260/L290 or E8 for taking pictures. The light must be in Photo mode.",
+      "fields": {
+        "values": {
+          "name": "Values",
+          "description": "One value per channel, from 0 to 100, in the order of the channels on the device page (L260/L290: 6, E8: 8)."
+        }
+      }
+    },
+    "preview_light": {
+      "name": "Preview light",
+      "description": "Shows light levels on an L165 or L260/L290 without storing them. The light must be in mode Auto. How long the lamp shows them has not been tested on a real lamp.",
+      "fields": {
+        "values": {
+          "name": "Values",
+          "description": "One value for each of the 6 channels, from 0 to 100."
+        }
+      }
+    },
+    "start_demo": {
+      "name": "Start the schedule demo",
+      "description": "Plays the whole day of an L165, L260/L290 or E8 light in a few minutes. The light must be in mode Auto.",
+      "fields": {
+        "loop": {
+          "name": "Repeat",
+          "description": "Start again at the end, until it is stopped."
+        },
+        "time": {
+          "name": "Start time",
+          "description": "The time of the day to start from."
+        }
+      }
+    },
+    "set_gyre_flow": {
+      "name": "Set the water movement",
+      "description": "Sets both Gyre pumps in one step and switches to Water movement. The pump must be on.",
+      "fields": {
+        "pump_a": {
+          "name": "Pump A",
+          "description": "pattern and speed (-100 to 100 %, negative is reverse). Depending on the pattern also min_speed, pulse_time, ramp_up, ramp_down, hold_high and hold_low, in seconds."
+        },
+        "pump_b": {
+          "name": "Pump B",
+          "description": "Like pump A. Only pump B can use Synchronized, Anti-synchronized, Timed delay and Reversed timed delay."
+        },
+        "activate": {
+          "name": "Activate",
+          "description": "Also switch the pump to Water movement. Default: on."
+        }
+      }
+    },
+    "set_gyre_schedule": {
+      "name": "Set the pump schedule",
+      "description": "Replaces the daily schedule of the Gyre pumps and switches to User program. The pump must be on.",
+      "fields": {
+        "points": {
+          "name": "Time points",
+          "description": "1 to 12 points on the hour or half hour. Each has a time, pump_a and pump_b, like in the action Set the water movement. Give either points or a preset."
+        },
+        "preset": {
+          "name": "Preset",
+          "description": "One of the 5 schedules that are built into the app."
+        },
+        "activate": {
+          "name": "Activate",
+          "description": "Also switch the pump to User program. Default: on."
+        },
+        "sync_clock": {
+          "name": "Set the clock",
+          "description": "Set the clock of the pump first. Default: on."
+        }
+      }
+    },
+    "set_wave_pumps": {
+      "name": "Set the flow pumps",
+      "description": "Sets both Gyre flow pumps of an Aquarium system in one step. The tank must be in run mode Normal.",
+      "fields": {
+        "mode_a": {
+          "name": "Pump A mode",
+          "description": "How pump A moves the water."
+        },
+        "flow_a": {
+          "name": "Pump A flow",
+          "description": "Negative is reverse."
+        },
+        "time_a": {
+          "name": "Pump A time",
+          "description": "For the pulsing modes only."
+        },
+        "mode_b": {
+          "name": "Pump B mode",
+          "description": "Synchronized and Anti-synchronized follow pump A, which then must not run at constant speed."
+        },
+        "flow_b": {
+          "name": "Pump B flow",
+          "description": "Negative is reverse."
+        },
+        "time_b": {
+          "name": "Pump B time",
+          "description": "For the pulsing modes only."
+        }
+      }
+    }
   }
 }

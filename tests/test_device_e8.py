@@ -83,7 +83,7 @@ WRITES = [
     # GosE8ControlActivity.java:2316-2348 and 2978-3018
     (Select, "mode", lamp(1), "Manual", {"MODE": 0}),
     (Select, "mode", lamp(0), "Auto", {"MODE": 1}),
-    (Select, "mode", lamp(0), "Photo", {"MODE": 3}),
+    (Select, "mode", lamp(0), "Photo mode", {"MODE": 3}),
     (Select, "mode", lamp(3), "Auto", {"MODE": 1}),
     (Select, "mode", lamp(5), "Manual", {"MODE": 0}),
     # GosE8ControlActivity.java:3720
@@ -112,7 +112,7 @@ WRITES = [
     (Switch, "moon", lamp(), False, {"moon": blob("00 00 01 00 03 1A 07", 7)}),
     (Switch, "moon", lamp(moon=blob("00 01 00 01 00 1A 07", 7)), True, {"moon": blob("01 01 00 01 00 1A 07", 7)}),
     (Switch, "moon_phases", lamp(), True, {"moon": blob("01 01 01 00 03 1A 07", 7)}),
-    (Select, "moon_color", lamp(), "Warm white", {"moon": blob("01 00 00 01 03 1A 07", 7)}),
+    (Select, "moon_color", lamp(), "Warm White", {"moon": blob("01 00 00 01 03 1A 07", 7)}),
     (Select, "moon_color", lamp(), "Blue", {"moon": blob("01 00 01 00 03 1A 07", 7)}),
     (Number, "moon_brightness", lamp(), 5.0, {"moon": blob("01 00 01 00 05 1A 07", 7)}),
     # E8AutoFragment.java:1475-1521, SetE8IphoneModeDialog.java:745, SetE8AdaptModeDialog.java:624
@@ -663,7 +663,7 @@ def test_output(monkeypatch) -> None:
 @pytest.mark.parametrize(
     ("kind", "key", "attrs", "value"),
     [
-        (Sensor, "mode", lamp(2), "Off"), (Sensor, "mode", lamp(3), "Photo"), (Sensor, "mode", lamp(4), None),
+        (Sensor, "mode", lamp(2), "Off"), (Sensor, "mode", lamp(3), "Photo mode"), (Sensor, "mode", lamp(4), None),
         (Select, "mode", lamp(2), None), (Select, "mode", lamp(1), "Auto"),
         (Number, "color_temperature", lamp(Tc=9), 9), (Number, "color_temperature", lamp(Tc=10), None),
         (Number, "channel_2", lamp(), 20),

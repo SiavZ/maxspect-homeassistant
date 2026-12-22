@@ -60,12 +60,12 @@ PRODUCT_KEY_TO_DEVICE_TYPE: dict[str, str] = {
 
 PRODUCT_KEY_TO_MODEL_NAME: dict[str, str] = {
     "cd01d1f3ab2647ea9da51e045cf53d61": "Gyre XF330CE / XF350CE",
-    "401dff8180744f02b071f476edf6363b": "LED L165 (wifi灯)",
-    "8807278a4d80462e9fe8329a678ed915": "LED L165 (wifi灯)",
-    "5dc78a56545d49259d294dbddcd948ec": "LED MJ-L265/L290",
+    "401dff8180744f02b071f476edf6363b": "LED L165",
+    "8807278a4d80462e9fe8329a678ed915": "LED L165",
+    "5dc78a56545d49259d294dbddcd948ec": "LED L260 / L265 / L290",
     "53a6a71bb6164ee1a0c230b01d20c03e": "LED E8",
-    "254085a8db274ffaa4add3be7f8f2af6": "Aquarium 20缸",
-    "11c81d63c4194a81aa05e297b94bd493": "Aquarium 套缸",
+    "254085a8db274ffaa4add3be7f8f2af6": "Aquarium 20",
+    "11c81d63c4194a81aa05e297b94bd493": "Aquarium system",
 }
 
 # Power control of the pump: attr name, on value, off value. Every other device has it in its Product.

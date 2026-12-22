@@ -21,7 +21,7 @@ from .base import (
 from .lights import MAX_POINTS, POINTS_SCHEMA, Points, level_at, parse_points, show_points
 
 MANUAL, AUTO, OFF, PHOTO = range(4)
-MODES = ("Manual", "Auto", "Off", "Photo")
+MODES = ("Manual", "Auto", "Off", "Photo mode")
 COLOURS = ("Purple", "Deep Blue", "Blue", "Cyan", "Green", "Cool white", "White", "Red")
 CHANNELS = tuple(f"channel_{number}" for number in range(1, 9))
 MODELS = ("E8-230 Marine", "E8-230 Freshwater", "E8-150 Marine", "E8-150 Freshwater")
@@ -35,7 +35,7 @@ NO_PROGRAMME, CLOUD, SAVING, ACCLIMATION = range(4)
 PROGRAMMES = ("Off", "Cloud pattern", "Power saving", "Acclimation")
 DEMO = ("Off", "Once", "Loop")
 FAN = ("Low", "Mid", "High")
-MOON_COLOURS = {"Blue": (1, 0), "Warm white": (0, 1)}
+MOON_COLOURS = {"Blue": (1, 0), "Warm White": (0, 1)}
 PHOTO_LIGHT = {
     "LPS": bytes((30, 80, 80, 60, 15, 20, 20, 15)),
     "SPS": bytes((80, 80, 80, 80, 20, 20, 20, 20)),
@@ -438,7 +438,7 @@ def _power(attrs: Attrs, on: bool) -> Changes:
 
 def _set_mode(attrs: Attrs, option: str) -> Changes:
     _ready(attrs)
-    return {"MODE": MODES.index(_choice(("Manual", "Auto", "Photo"), option))}
+    return {"MODE": MODES.index(_choice(("Manual", "Auto", "Photo mode"), option))}
 
 
 def _set_tc(attrs: Attrs, value: float) -> Changes:
@@ -659,7 +659,7 @@ _DIAGNOSTIC = EntityCategory.DIAGNOSTIC
 
 ENTITIES = (
     Select(
-        key="mode", name="Mode", options=["Manual", "Auto", "Photo"],
+        key="mode", name="Mode", options=["Manual", "Auto", "Photo mode"],
         read=lambda attrs: None if attrs.get("MODE") == OFF else _mode(attrs), write=_set_mode,
     ),
     Sensor(key="mode", translation_key="mode", read=_mode),

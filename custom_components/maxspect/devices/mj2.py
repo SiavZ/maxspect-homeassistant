@@ -30,7 +30,7 @@ PHOTO_PRESETS = {
     "LPS": bytes((100, 100, 100, 0, 13, 0, 17, 4)),
     "SPS": bytes((60, 80, 70, 0, 70, 0, 70, 10)),
 }
-MOON_COLORS = {"Blue": (1, 0), "Warm white": (0, 1)}
+MOON_COLORS = {"Blue": (1, 0), "Warm White": (0, 1)}
 BLOBS = {
     "auto": 266, "display": 8, "energy_saving": 10, "FW_Version": 8, "moon": 7,
     "photo_lighting": 8, "quick_display": 3, "serial_number": 10, "time": 7,

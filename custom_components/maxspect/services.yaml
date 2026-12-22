@@ -1,0 +1,202 @@
+# The target of every action is the power switch of the device. Texts: strings.json.
+set_schedule:
+  target:
+    entity:
+      integration: maxspect
+      domain: switch
+  fields:
+    points:
+      required: true
+      example: '[{"time": "09:00", "level": 0}, {"time": "12:00", "level": 80}, {"time": "20:00", "level": 0}]'
+      selector:
+        object:
+    color_temperature:
+      selector:
+        select:
+          options: ["12000K", "16000K", "20000K", "Blue SPS", "Blue LPS", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+
+easy_setup:
+  target:
+    entity:
+      integration: maxspect
+      domain: switch
+  fields:
+    mode:
+      required: true
+      selector:
+        select:
+          options: ["manual", "auto"]
+    species:
+      required: true
+      selector:
+        select:
+          options: ["sps", "lps", "soft_coral", "sps_lps", "soft_coral_lps", "fish_only"]
+    color_temperature:
+      selector:
+        select:
+          options: ["12000K", "16000K", "20000K", "Blue SPS", "Blue LPS", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+    sunrise:
+      selector:
+        time:
+    sunset:
+      selector:
+        time:
+
+adjust_schedule:
+  target:
+    entity:
+      integration: maxspect
+      domain: switch
+  fields:
+    brightness:
+      selector:
+        number: {min: -100, max: 100, step: 1, unit_of_measurement: "%"}
+    move:
+      selector:
+        number: {min: -1439, max: 1439, step: 1, unit_of_measurement: "min"}
+    stretch:
+      selector:
+        number: {min: -1439, max: 1439, step: 1, unit_of_measurement: "min"}
+
+adjust_brightness:
+  target:
+    entity:
+      integration: maxspect
+      domain: switch
+  fields:
+    brightness:
+      required: true
+      selector:
+        number: {min: -100, max: 100, step: 1, unit_of_measurement: "%"}
+
+set_cloud_pattern:
+  target:
+    entity:
+      integration: maxspect
+      domain: switch
+  fields:
+    season:
+      required: true
+      selector:
+        select:
+          options: ["Spring", "Summer", "Autumn", "Winter"]
+    region:
+      selector:
+        select:
+          options: ["Bali", "Sabah", "Palawan", "Okinawa", "Great Barrier Reef"]
+    sunrise:
+      selector:
+        time:
+    sunset:
+      selector:
+        time:
+
+set_photo_light:
+  target:
+    entity:
+      integration: maxspect
+      domain: switch
+  fields:
+    values:
+      required: true
+      example: '[80, 80, 80, 40, 60, 40]'
+      selector:
+        object:
+
+preview_light:
+  target:
+    entity:
+      integration: maxspect
+      domain: switch
+  fields:
+    values:
+      required: true
+      example: '[80, 80, 80, 40, 60, 40]'
+      selector:
+        object:
+
+start_demo:
+  target:
+    entity:
+      integration: maxspect
+      domain: switch
+  fields:
+    loop:
+      selector:
+        boolean:
+    time:
+      selector:
+        time:
+
+set_gyre_flow:
+  target:
+    entity:
+      integration: maxspect
+      domain: switch
+  fields:
+    pump_a:
+      required: true
+      example: '{"pattern": "Pulsing", "speed": 60, "pulse_time": 1}'
+      selector:
+        object:
+    pump_b:
+      required: true
+      example: '{"pattern": "Synchronized", "speed": 60}'
+      selector:
+        object:
+    activate:
+      selector:
+        boolean:
+
+set_gyre_schedule:
+  target:
+    entity:
+      integration: maxspect
+      domain: switch
+  fields:
+    points:
+      example: '[{"time": "08:00", "pump_a": {"pattern": "Constant speed", "speed": 50}, "pump_b": {"pattern": "Constant speed", "speed": 50}}]'
+      selector:
+        object:
+    preset:
+      selector:
+        number: {min: 1, max: 5, step: 1, unit_of_measurement: ""}
+    activate:
+      selector:
+        boolean:
+    sync_clock:
+      selector:
+        boolean:
+
+set_wave_pumps:
+  target:
+    entity:
+      integration: maxspect
+      domain: switch
+  fields:
+    mode_a:
+      required: true
+      selector:
+        select:
+          options: ["Constant speed", "Pulsing", "Gradual pulsing", "Random"]
+    flow_a:
+      required: true
+      selector:
+        number: {min: -100, max: 100, step: 10, unit_of_measurement: "%"}
+    time_a:
+      selector:
+        select:
+          options: ["0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1", "1.5", "2", "4", "6", "10"]
+    mode_b:
+      required: true
+      selector:
+        select:
+          options: ["Constant speed", "Pulsing", "Gradual pulsing", "Random", "Synchronized", "Anti-synchronized"]
+    flow_b:
+      required: true
+      selector:
+        number: {min: -100, max: 100, step: 10, unit_of_measurement: "%"}
+    time_b:
+      selector:
+        select:
+          options: ["0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1", "1.5", "2", "4", "6", "10"]
