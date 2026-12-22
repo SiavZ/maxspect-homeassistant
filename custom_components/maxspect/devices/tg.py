@@ -79,7 +79,7 @@ def _on_step(value: float, step: float = 1) -> float:
 def _power(attrs: Attrs, on: bool) -> Changes:
     if on and attrs.get("Mode_Run") != _OFF:
         _need_normal(attrs)
-    return {"Mode_Run": _NORMAL if on else _OFF, "_feeding_until": 0}
+    return {"Mode_Run": _NORMAL if on else _OFF}
 
 
 def _set_run_mode(attrs: Attrs, option: str) -> Changes:
@@ -95,7 +95,7 @@ def _set_run_mode(attrs: Attrs, option: str) -> Changes:
         until = dt_util.utcnow().timestamp() + duration * 300
         # The end is stored first, so that it is known also when the cloud's answer to the start gets lost.
         return [{"_feeding_until": until, "_countdown_before": _countdown(attrs)}, {"Mode_Run": mode}]
-    return {"Mode_Run": mode, "_feeding_until": 0}
+    return {"Mode_Run": mode}
 
 
 def _countdown(attrs: Attrs) -> str:
@@ -107,24 +107,23 @@ def _feeding_is_over(attrs: Attrs) -> bool:
     return 0 < attrs.get("_feeding_until", 0) <= dt_util.utcnow().timestamp() - 45
 
 
-def _remember(attrs: Attrs) -> dict[str, Any]:
-    # Not before the time has passed: the cloud can still report the mode from before our own write.
-    if _feeding_is_over(attrs) and attrs.get("Mode_Run") not in (None, _FEEDING):
-        return {"_feeding_until": 0}
-    return {}
-
-
 def _poll(attrs: Attrs) -> dict[str, Any] | None:
-    if attrs.get("Mode_Run") == _FEEDING and _feeding_is_over(attrs):
-        # The app, not the tank, ends a feeding. Much time left: somebody started a new one on the phone,
-        # unless the tank never answered and this is still the value from before.
-        left = _seconds("Countdown_Feed", _FEEDING)(attrs)
-        if left is None or left <= 90 or _countdown(attrs) == attrs.get("_countdown_before"):
-            return {"Mode_Run": _NORMAL}
+    mode = attrs.get("Mode_Run")
+    if _feeding_is_over(attrs):
+        if mode == _FEEDING:
+            # The app, not the tank, ends a feeding. Much time left: somebody started a new one on the phone,
+            # unless the tank did not answer and this is still the value from before.
+            left = _seconds("Countdown_Feed", _FEEDING)(attrs)
+            if left is None or left <= 90 or _countdown(attrs) == attrs.get("_countdown_before"):
+                return {"Mode_Run": _NORMAL}
+            return {"Countdown_Feed": _ASK_TIME, "_countdown_before": _countdown(attrs)}
+        # Only the tank's own report ends the wait: a mode sent from here may never have arrived.
+        if mode is not None and "Mode_Run" not in attrs.get("_held", ()):
+            return {"_feeding_until": 0}
     return {
         _FEEDING: {"Countdown_Feed": _ASK_TIME},
         _WATER_CHANGE: {"Countdown_Water_Exchange": _ASK_TIME},
-    }.get(attrs.get("Mode_Run"))
+    }.get(mode)
 
 
 def _seconds(name: str, mode: int) -> Callable[[Attrs], int | None]:
@@ -427,7 +426,6 @@ PRODUCT = Product(
     info=_info,
     clock=_clock,
     poll=_poll,
-    remember=_remember,
     actions={
         "set_wave_pumps": Action(
             schema=vol.Schema({

@@ -14,8 +14,15 @@ import voluptuous as vol
 
 from homeassistant.exceptions import ServiceValidationError
 
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.maxspect.const import CONF_CLOUD_PRODUCT_KEY, DEVICE_TYPE_AQUARIUM_SYS, DOMAIN
 from custom_components.maxspect.devices.base import Button, Described
 from custom_components.maxspect.devices.tg import PRODUCT
+
+from .conftest import GYRE_CONFIG_DATA, setup_integration
+
+TG_KEY = "11c81d63c4194a81aa05e297b94bd493"
 
 BY_KEY = {(type(item).__name__, item.key): item for item in PRODUCT.entities}
 
@@ -49,14 +56,13 @@ def test_keys_are_unique() -> None:
 @pytest.mark.parametrize(
     ("key", "change", "value", "sent"),
     [
-        # Every mode but Feeding also ends the wait for the end of a feeding
-        ("run_mode", {}, "Off", {"Mode_Run": 1, "_feeding_until": 0}),  # NG:932
-        ("run_mode", {"Mode_Run": 1}, "Normal", {"Mode_Run": 0, "_feeding_until": 0}),  # NG:1230
-        ("run_mode", {"Mode_Run": 3}, "Normal", {"Mode_Run": 0, "_feeding_until": 0}),  # NG:482-485
-        ("run_mode", {}, "Water change", {"Mode_Run": 2, "_feeding_until": 0}),  # NG:506-509
-        ("run_mode", {"Mode_Run": 2}, "Normal", {"Mode_Run": 0, "_feeding_until": 0}),  # NG:513-516
-        ("run_mode", {"Mode_Run": 2}, "Off", {"Mode_Run": 1, "_feeding_until": 0}),
-        ("run_mode", {"Mode_Run": None}, "Off", {"Mode_Run": 1, "_feeding_until": 0}),
+        ("run_mode", {}, "Off", {"Mode_Run": 1}),  # NG:932
+        ("run_mode", {"Mode_Run": 1}, "Normal", {"Mode_Run": 0}),  # NG:1230
+        ("run_mode", {"Mode_Run": 3}, "Normal", {"Mode_Run": 0}),  # NG:482-485
+        ("run_mode", {}, "Water change", {"Mode_Run": 2}),  # NG:506-509
+        ("run_mode", {"Mode_Run": 2}, "Normal", {"Mode_Run": 0}),  # NG:513-516
+        ("run_mode", {"Mode_Run": 2}, "Off", {"Mode_Run": 1}),
+        ("run_mode", {"Mode_Run": None}, "Off", {"Mode_Run": 1}),
         # NG:490-500: minutes / 5 in byte 1, the rest as received
         ("feeding_duration", {}, "5 min", {"Manual_Feed": FEED[:1] + b"\x01" + FEED[2:]}),
         ("feeding_duration", {}, "30 min", {"Manual_Feed": FEED[:1] + b"\x06" + FEED[2:]}),
@@ -260,9 +266,9 @@ def test_wave_pumps_schema(data) -> None:
 def test_power(mode) -> None:
     attrs = {} if mode is None else {"Mode_Run": mode}
     assert PRODUCT.is_on(attrs) is (None if mode is None else mode != 1)
-    assert PRODUCT.power(attrs, False) == {"Mode_Run": 1, "_feeding_until": 0}  # NG:932
+    assert PRODUCT.power(attrs, False) == {"Mode_Run": 1}  # NG:932
     if mode in (0, 1):
-        assert PRODUCT.power(attrs, True) == {"Mode_Run": 0, "_feeding_until": 0}  # NG:1230
+        assert PRODUCT.power(attrs, True) == {"Mode_Run": 0}  # NG:1230
     else:
         with pytest.raises(ServiceValidationError):
             PRODUCT.power(attrs, True)
@@ -298,7 +304,11 @@ def test_feeding_ends(at) -> None:
         assert PRODUCT.poll(feeding | {"Countdown_Feed": left}) == {"Mode_Run": 0}
     # Somebody started a longer one on the phone in between
     for left in (bytes([0, 0, 1, 31]), bytes([0, 5, 59, 0])):
-        assert PRODUCT.poll(feeding | {"Countdown_Feed": left}) == ask
+        phone = feeding | {"Countdown_Feed": left}
+        asked = PRODUCT.poll(phone)
+        assert asked == ask | {"_countdown_before": left.hex()}
+        # The same time left at the next poll: the tank answered only once, so it was no new one
+        assert PRODUCT.poll(phone | {"_countdown_before": left.hex()}) == {"Mode_Run": 0}
     # Somebody ended it and started a water change, or turned the tank off
     for mode in (None, 0, 1, 2):
         assert "Mode_Run" not in (PRODUCT.poll(feeding | {"Mode_Run": mode}) or {})
@@ -314,12 +324,51 @@ def test_end_of_feeding_is_forgotten_after_it_passed(at) -> None:
     end, start = find("run_mode").write(NORMAL, "Feeding")
     feeding = NORMAL | end | start
     # Not before: the cloud can still report the mode from before our own write
-    assert all(PRODUCT.remember(feeding | {"Mode_Run": mode}) == {} for mode in (None, 0, 1, 2, 3))
+    assert all("_feeding_until" not in (PRODUCT.poll(feeding | {"Mode_Run": mode}) or {}) for mode in (None, 0, 1, 2))
     at(15 * 60 + 45)
-    assert PRODUCT.remember(feeding) == PRODUCT.remember(feeding | {"Mode_Run": None}) == {}
+    assert PRODUCT.poll(feeding | {"Mode_Run": None}) is None
     for mode in (0, 1, 2):
-        assert PRODUCT.remember(feeding | {"Mode_Run": mode}) == {"_feeding_until": 0}
-    assert PRODUCT.remember(NORMAL) == {}
+        assert PRODUCT.poll(feeding | {"Mode_Run": mode}) == {"_feeding_until": 0}
+        # Sent from here, but not reported yet
+        assert "_feeding_until" not in (PRODUCT.poll(feeding | {"Mode_Run": mode, "_held": ["Mode_Run"]}) or {})
+    assert PRODUCT.poll(NORMAL) is None
+
+
+@pytest.mark.parametrize("early", [True, False])
+@pytest.mark.parametrize("option", ["Normal", "Off"])
+async def test_feeding_ends_also_when_a_change_by_hand_does_not_arrive(
+    hass, mock_gizwits_cloud, freezer, option, early
+) -> None:
+    """With the real coordinator: the cloud accepts the change, the tank misses it."""
+    cloud, report = mock_gizwits_cloud, {"Mode_Run": 0, "Manual_Feed": FEED.hex()}
+    cloud.async_get_device_status.side_effect = lambda did: {"attr": dict(report)}
+    data = {key: value for key, value in GYRE_CONFIG_DATA.items() if key not in ("host", "port")}
+    entry = MockConfigEntry(
+        domain=DOMAIN, data=data | {CONF_CLOUD_PRODUCT_KEY: TG_KEY}, options={"clock_sync": False}, unique_id="tank"
+    )
+    run_mode = find("run_mode")
+
+    async def later(seconds: int) -> list[dict]:
+        cloud.async_set_attrs.reset_mock()
+        freezer.tick(seconds)
+        await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+        return [args.args[0] for args in cloud.async_set_attrs.await_args_list]
+
+    with patch.dict("custom_components.maxspect.coordinator.PRODUCTS", {DEVICE_TYPE_AQUARIUM_SYS: PRODUCT}):
+        await setup_integration(hass, entry)
+        coordinator = entry.runtime_data
+        await coordinator.async_write(lambda attrs: run_mode.write(attrs, "Feeding"))
+        report["Mode_Run"] = 3
+        await later(180 if early else 15 * 60 + 40)
+        await coordinator.async_write(lambda attrs: run_mode.write(attrs, option))
+        await later(10)  # the change still counts here
+        assert await later(15) == [{"Countdown_Feed": ASK.hex()} if early else {"Mode_Run": 0}]
+        assert await later(15 * 60) == [{"Mode_Run": 0}]
+        report["Mode_Run"] = 0
+        await later(30)
+        assert coordinator.attrs["_feeding_until"] == 0
+        await hass.config_entries.async_unload(entry.entry_id)
 
 
 def test_countdown() -> None:
@@ -464,7 +513,7 @@ def test_reads_survive_anything() -> None:
             item.read(attrs), item.exists(attrs), item.usable(attrs)
             if item.extra:
                 item.extra(attrs)
-        PRODUCT.info(attrs), PRODUCT.poll(attrs | {"_feeding_until": 1}), PRODUCT.remember(attrs)
+        PRODUCT.info(attrs), PRODUCT.poll(attrs | {"_feeding_until": 1})
 
 
 @pytest.mark.parametrize(
