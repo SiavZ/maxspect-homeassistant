@@ -1,20 +1,30 @@
-"""Gyre connection, error and diagnostic flags."""
+"""Binary sensor platform for Maxspect integration."""
 
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
 from homeassistant.const import EntityCategory
 
 from .const import DEVICE_TYPE_GYRE, GYRE_DP_NAMES, GYRE_INTERNAL_ONLY_DPS
 from .coordinator import MaxspectCoordinator
-from .entity import MaxspectReportedEntity
+from .devices.base import BinarySensor
+from .entity import DescribedEntity, MaxspectReportedEntity, described_entities
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
     coordinator = entry.runtime_data
+    async_add_entities(described_entities(coordinator, BinarySensor, DescribedBinarySensor))
     if isinstance(coordinator, MaxspectCoordinator) and coordinator.device_type == DEVICE_TYPE_GYRE:
         async_add_entities(
             MaxspectDatapointBinarySensor(coordinator, dp)
             for dp in range(17) if dp not in GYRE_INTERNAL_ONLY_DPS
         )
+
+
+class DescribedBinarySensor(DescribedEntity, BinarySensorEntity):
+    """A binary sensor of a product."""
+
+    @property
+    def is_on(self) -> bool | None:
+        return self._read()
 
 
 class MaxspectDatapointBinarySensor(MaxspectReportedEntity, BinarySensorEntity):
