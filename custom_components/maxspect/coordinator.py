@@ -319,6 +319,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         raise HomeAssistantError("Changing this setting of the pump is not supported yet.")
 
     def _hold(self, wire: dict[str, Any]) -> None:
+        wire = {name: value for name, value in wire.items() if name not in self.product.momentary}
         until = time.monotonic() + _HOLD
         self._held.update({name: (value, until) for name, value in decode(self.product, wire).items()})
         # The pump's own values change only when it reports them.
