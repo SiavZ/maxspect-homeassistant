@@ -115,6 +115,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         self.refresh_status = "Saved values; awaiting device report"
         self._program_refresh_lock = asyncio.Lock()
         self._control_lock = asyncio.Lock()
+        self._writes = 0
         self._local_pending_mode: int | None = None
         self._program_generation = 0
         self._cloud_ready = False
@@ -276,6 +277,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             **{name: value for name, (value, _) in self._held.items()},
             **self._memory,
             "_edition": self.config_entry.options.get("edition", "regular"),
+            "_held": list(self._held),
         }
         self._remember(self.product.remember(self.attrs))
 
@@ -298,6 +300,9 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         """Send what `build` makes of the newest known values, one write at a time."""
         sent: dict[str, Any] = {}
         async with self._control_lock:
+            # Waited here while the entry was unloaded: what this write remembers would be lost.
+            if self._shutdown_requested:
+                raise HomeAssistantError("The integration was just reloaded. Try again.")
             self._rebuild_attrs()
             changes = build(self.attrs)
             if changes is None:
@@ -313,9 +318,10 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                     self._remember({name: value for name, value in call.items() if name.startswith("_")})
                     sent.update(call)
             finally:
+                self._writes += 1
                 if sent:
                     self.async_update_listeners()
-        self._plan_follow_up(sent)
+                    self._plan_follow_up(sent)
 
     async def _async_send(self, wire: dict[str, Any]) -> None:
         if self.device_type == DEVICE_TYPE_GYRE:
@@ -375,10 +381,12 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             except GizwitsCloudAuthError:
                 raise
             except GizwitsCloudError as err:
+                self.online = True  # not known counts as online
                 _LOGGER.debug("Online state not received: %s", err)
             if not self.online:
                 self._clock_due = None
             # Read last, so that the request below acts on new values.
+            writes = self._writes
             reported = await self._async_cloud_attrs()
         except GizwitsCloudAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
@@ -397,9 +405,8 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             return
         try:
             await self._async_sync_clock()
-            # After a write on its way, also one whose answer gets lost, the next poll decides.
-            if not self._control_lock.locked():
-                await self._async_request(self.product.poll)
+            # After a write that ended since the read, also one whose answer got lost, the next poll decides.
+            await self._async_request(lambda attrs: self.product.poll(attrs) if self._writes == writes else None)
         except (GizwitsCloudError, HomeAssistantError) as err:
             _LOGGER.warning("Request to the device failed: %s", err)
 
@@ -415,7 +422,9 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         async with self._control_lock:
             self._rebuild_attrs()
             if changes := build(self.attrs):
-                await self._async_send(encode(self.product, changes))
+                if wire := encode(self.product, changes):
+                    await self._async_send(wire)
+                self._remember({name: value for name, value in changes.items() if name.startswith("_")})
 
     async def _async_sync_clock(self) -> None:
         if self.product.clock is None or not self.config_entry.options.get("clock_sync", True):

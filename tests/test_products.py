@@ -289,12 +289,14 @@ async def test_usable_missing_and_offline(hass, cloud) -> None:
 
     cloud.async_is_online.side_effect = GizwitsCloudError("busy")
     await _poll(hass, coordinator, cloud)
-    assert coordinator.last_update_success and hass.states.get(POWER).state == "unavailable"
+    # Not known counts as online: this one call may keep failing.
+    assert coordinator.last_update_success and hass.states.get(POWER).state == "on"
 
     cloud.async_is_online.side_effect = None
-    cloud.async_is_online.return_value = None
-    await _poll(hass, coordinator, cloud)
-    assert hass.states.get(POWER).state == "on"
+    for online, state in ((False, "unavailable"), (None, "on")):
+        cloud.async_is_online.return_value = online
+        await _poll(hass, coordinator, cloud)
+        assert hass.states.get(POWER).state == state
 
 
 async def test_password_and_values_stay_out_of_state_and_logs(hass, cloud, caplog) -> None:
@@ -412,7 +414,7 @@ async def test_memory_survives_a_restart(hass, cloud, hass_storage) -> None:
     restarted = coordinator.config_entry.runtime_data
     assert restarted is not coordinator
     assert {k: v for k, v in restarted.attrs.items() if k.startswith("_")} == {
-        "_days": 14, "_last_mode": 1, "_edition": "blue",
+        "_days": 14, "_last_mode": 1, "_edition": "blue", "_held": [],
     }
     await hass.services.async_call("switch", "turn_on", {"entity_id": POWER}, blocking=True)
     assert _sent(cloud)[-1] == {"MODE": "auto"}
@@ -446,6 +448,15 @@ async def test_follow_up_runs_and_is_replaced(hass, cloud, freezer) -> None:
     assert _sent(cloud)[2:] == [{"channel_1": 0}]
 
 
+async def test_follow_up_also_after_an_error_in_a_later_call(hass, cloud, freezer) -> None:
+    coordinator = await _setup(hass)
+    cloud.async_set_attrs.side_effect = [None, GizwitsCloudError("busy"), None]
+    with pytest.raises(GizwitsCloudError):
+        await coordinator.async_write(lambda a: [{"channel_1": 5}, {"pump": False}])
+    await _after(hass, freezer, 11)
+    assert _sent(cloud)[2:] == [{"channel_1": 0}]
+
+
 async def test_follow_up_error_is_logged(hass, cloud, freezer, caplog) -> None:
     coordinator = await _setup(hass)
     await coordinator.async_write(lambda a: {"channel_1": 5})
@@ -476,12 +487,27 @@ async def test_unload_cleans_up_when_the_store_fails(hass, cloud, freezer) -> No
     assert _sent(cloud) == [{"channel_1": 5}]
 
 
-async def test_a_write_that_ends_after_unload_leaves_the_store_alone(hass, cloud) -> None:
+async def test_writes_during_unload(hass, cloud) -> None:
+    """One on its way ends and leaves the store alone. One that waits behind it is not sent."""
     coordinator = await _setup(hass)
+    arrived = asyncio.Event()
+
+    async def _slow(*args, **kwargs):
+        await arrived.wait()
+
+    cloud.async_set_attrs.side_effect = _slow
+    first = hass.async_create_task(coordinator.async_write(lambda a: {"channel_1": 5, "_days": 3}))
+    second = hass.async_create_task(coordinator.async_write(lambda a: [{"_days": 4}, {"MODE": 1}]))
+    for _ in range(20):
+        await asyncio.sleep(0)
     await coordinator.async_shutdown()
+    arrived.set()
     with patch.object(coordinator._program_store, "async_delay_save") as save:
-        await coordinator.async_write(lambda a: {"_days": 3})
+        await first
+        with pytest.raises(HomeAssistantError, match="reloaded"):
+            await second
     save.assert_not_called()
+    assert _sent(cloud) == [{"channel_1": 5}]
 
 
 @pytest.mark.parametrize("answer", [None, GizwitsCloudError("The answer got lost")])
@@ -504,6 +530,48 @@ async def test_no_poll_request_while_a_write_is_on_its_way(hass, cloud, answer) 
     arrived.set()
     await asyncio.gather(write, poll, return_exceptions=True)
     assert _sent(cloud) == [{"MODE": "shutDown"}]
+
+
+@pytest.mark.parametrize("product", [replace(
+    PRODUCT, clock=lambda now: {"time": b"\1"}, poll=lambda attrs: {"MODE": 0} if attrs["MODE"] == 1 else None,
+)])
+async def test_no_poll_request_after_a_write_that_waited_behind_the_clock(hass, cloud, product) -> None:
+    """The write arrives, its answer gets lost, and the poll still has the values from before."""
+    coordinator = await _setup(hass)
+    cloud.async_set_attrs.reset_mock()
+    coordinator._clock_due = None
+    writes = []
+
+    async def _send(attrs, did):
+        if "time" in attrs:
+            writes.append(hass.async_create_task(coordinator.async_set_power(False)))
+            await asyncio.sleep(0)
+        elif attrs["MODE"] == "shutDown":
+            raise GizwitsCloudError("The answer got lost")
+
+    cloud.async_set_attrs.side_effect = _send
+    await _poll(hass, coordinator, cloud, MODE="auto")
+    with pytest.raises(GizwitsCloudError):
+        await writes[0]
+    assert [list(sent) for sent in _sent(cloud)] == [["time"], ["MODE"]]
+    # The next poll decides on what the lamp reports then.
+    cloud.async_set_attrs.side_effect = None
+    await _poll(hass, coordinator, cloud, MODE="auto")
+    assert _sent(cloud)[-1] == {"MODE": "manual"}
+
+
+@pytest.mark.parametrize("product", [replace(
+    PRODUCT, poll=lambda attrs: None if "MODE" in attrs["_held"] else {"_seen": attrs["MODE"]},
+)])
+async def test_poll_can_remember_what_was_reported(hass, cloud, product) -> None:
+    coordinator = await _setup(hass)
+    assert coordinator.attrs["_seen"] == 0
+    await coordinator.async_write(lambda a: {"MODE": 1})
+    await _poll(hass, coordinator, cloud)
+    assert coordinator.attrs["_seen"] == 0 and coordinator.attrs["_held"] == ["MODE"]
+    await _poll(hass, coordinator, cloud, MODE="auto")
+    assert coordinator.attrs["_seen"] == coordinator._memory["_seen"] == 1
+    assert _sent(cloud) == [{"MODE": "auto"}]
 
 
 async def test_poll_reads_the_values_last(hass, cloud) -> None:
