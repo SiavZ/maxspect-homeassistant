@@ -34,6 +34,36 @@ RUNNING = {
     "Time_Off_Mode": bytes((7, 30)),
 }
 
+# From the data-point schema the cloud returns for product 254085a8db274ffaa4add3be7f8f2af6:
+# binary with its length, bool, and whole numbers with ratio 0.5 as float.
+SCHEMA = {
+    "Serial_Number": 12,
+    "Time": 7,
+    "Time_On_Mode": 2,
+    "Time_Off_Mode": 2,
+    "Time_On_Lamp": 2,
+    "Time_Off_Lamp": 2,
+    "Auto_Lamp": 4,
+    "Switch_Pump": bool,
+    "Switch_Skimmer": bool,
+    "Switch_Quiet_Mode": bool,
+    "Switch_NIght_Lamp": bool,
+    "Switch_Fade": bool,
+    "Open_On_Lamp": bool,
+    "Switch_Child_Lock": bool,
+    "Switch_Buzzer_Button": bool,
+    "Push_Low_Temperature": bool,
+    "Push_High_Temperature": bool,
+    "Push_Error_Temperature": bool,
+    "Switch_Buzzer_Temperature": bool,
+    "Switch_Temperature": bool,
+    "Bak1": bool,
+    "Calibration1": float,
+    "Calibration2": float,
+    "Temperature1": float,
+    "Temperature2": float,
+}
+
 
 @pytest.fixture(autouse=True)
 def noon(monkeypatch):
@@ -241,6 +271,12 @@ def test_pump_in_the_night_period(monkeypatch, start, end, now, inside) -> None:
         ("pump_level", {"Switch_Pump": None}, None),
         ("skimmer_level", {}, 4),
         ("skimmer_level", {"Switch_Skimmer": False}, 0),
+        # GosWeiquDeviceHXSA1ControlActivity.java:785: standby stops both, the setting stays
+        ("pump_level", {"Mode": 0}, 0),
+        ("skimmer_level", {"Mode": 0}, 0),
+        ("pump_speed", {"Mode": 0}, "2"),
+        ("pump_level", {"Mode": None}, 2),
+        ("skimmer_level", {"Mode": None}, 4),
         ("light_on", {}, True),
         ("light_on", {"State_Lamp": 0}, False),
         # GosWeiquDeviceHXSA1ControlActivity.java:707-752: every other value is Enhance
@@ -252,6 +288,8 @@ def test_pump_in_the_night_period(monkeypatch, start, end, now, inside) -> None:
         ("light_red", {}, 30),
         ("light_red", {"Auto_Lamp": b"\x00\x00\x00\xff"}, None),
         ("light_on_time", {}, time(10, 0)),
+        ("light_off_time", {}, time(20, 0)),
+        ("night_mode_start", {}, time(22, 0)),
         ("night_mode_end", {}, time(7, 30)),
         ("night_mode_end", {"Time_Off_Mode": b"\x18\x00"}, None),
         ("sunrise_sunset_duration", {"Time_Fade": 0}, "30 s"),
@@ -261,7 +299,28 @@ def test_pump_in_the_night_period(monkeypatch, start, end, now, inside) -> None:
         ("heater_mode", {"Mode_Thermosta": 2}, "Forced cooling"),
         ("heater_mode", {"Mode_Thermosta": 4}, "Off"),
         ("main_probe", {"Switch_Temperature": True}, "Probe B"),
+        ("probe_a_correction", {"Calibration1": -0.5}, -0.5),
+        ("probe_b_correction", {"Calibration2": 1.5}, 1.5),
+        ("sunrise_sunset", {"Switch_Fade": False}, False),
+        ("night_light", {"Switch_NIght_Lamp": True}, True),
+        ("light_off_cover_open", {"Open_On_Lamp": True}, True),
+        ("night_mode", {"Switch_Quiet_Mode": False}, False),
+        ("child_lock", {"Switch_Child_Lock": True}, True),
+        ("key_tone", {"Switch_Buzzer_Button": True}, True),
+        ("temperature_alarm", {"Switch_Buzzer_Temperature": True}, True),
+        ("show_fahrenheit", {"Bak1": True}, True),
+        ("temperature_high", {"Push_High_Temperature": True}, True),
+        ("temperature_low", {"Push_Low_Temperature": True}, True),
         ("probe_error", {"Push_Error_Temperature": True}, True),
+        # GosWeiquDeviceHXSA1ControlActivity.java:647-667: a probe error hides both
+        *[
+            (key, {attr: True, "Push_Error_Temperature": error}, not error)
+            for key, attr in (
+                ("temperature_high", "Push_High_Temperature"),
+                ("temperature_low", "Push_Low_Temperature"),
+            )
+            for error in (True, False)
+        ],
     ],
 )
 def test_reads(key, changes, value) -> None:
@@ -276,6 +335,22 @@ def test_hidden_only_while_the_parent_is_off() -> None:
     ):
         usable = ENTITIES[key].usable
         assert [usable({parent: True}), usable({parent: False}), usable({})] == [True, False, True]
+
+
+def test_types_match_the_schema() -> None:
+    assert PRODUCT.blobs == {name: kind for name, kind in SCHEMA.items() if isinstance(kind, int)}
+    assert PRODUCT.bools == {name for name, kind in SCHEMA.items() if kind is bool}
+    assert PRODUCT.floats == {name for name, kind in SCHEMA.items() if kind is float}
+
+
+def test_light_press_is_not_held() -> None:
+    assert PRODUCT.momentary == {"Apply_Temp_Lamp"}
+
+
+def test_automatic_clock() -> None:
+    # GosWeiquDeviceHXSA1ControlActivity.java:958-962
+    now = datetime(2026, 12, 22, 23, 59, 58)
+    assert PRODUCT.clock(now) == {"Time": bytes.fromhex("001a0c16173b3a")}
 
 
 def test_info() -> None:

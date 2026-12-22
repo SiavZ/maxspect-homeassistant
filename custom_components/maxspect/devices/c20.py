@@ -271,16 +271,16 @@ def _level_sensor(key: str, read: Callable[[Attrs], int | None]) -> Sensor:
         translation_key=key,
         state_class=SensorStateClass.MEASUREMENT,
         entity_category=EntityCategory.DIAGNOSTIC,
-        read=read,
+        read=lambda attrs: 0 if _is_on(attrs) is False else read(attrs),
     )
 
 
-def _problem(key: str, name: str, attr: str) -> BinarySensor:
+def _problem(key: str, name: str, attr: str, unless: str = "") -> BinarySensor:
     return BinarySensor(
         key=key,
         name=name,
         device_class=BinarySensorDeviceClass.PROBLEM,
-        read=lambda attrs: attrs.get(attr),
+        read=lambda attrs: False if attrs.get(unless) else attrs.get(attr),
     )
 
 
@@ -320,8 +320,19 @@ ENTITIES = (
     _level_sensor(
         "skimmer_level", lambda attrs: _level_if_on(attrs, "Switch_Skimmer", "Level_Skimmer")
     ),
-    _problem("temperature_high", "Temperature too high", "Push_High_Temperature"),
-    _problem("temperature_low", "Temperature too low", "Push_Low_Temperature"),
+    # The app shows only the probe error while there is one.
+    _problem(
+        "temperature_high",
+        "Temperature too high",
+        "Push_High_Temperature",
+        unless="Push_Error_Temperature",
+    ),
+    _problem(
+        "temperature_low",
+        "Temperature too low",
+        "Push_Low_Temperature",
+        unless="Push_Error_Temperature",
+    ),
     _problem("probe_error", "Probe error", "Push_Error_Temperature"),
     # Light
     Button(key="toggle_light", name="Toggle light", write=_toggle_light),
@@ -483,6 +494,7 @@ PRODUCT = Product(
         }
     ),
     floats=frozenset({"Temperature1", "Temperature2", "Calibration1", "Calibration2"}),
+    momentary=frozenset({"Apply_Temp_Lamp"}),
     is_on=_is_on,
     power=lambda attrs, on: {"Mode": 1 if on else 0},
     info=_info,
