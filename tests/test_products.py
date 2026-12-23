@@ -641,7 +641,7 @@ async def test_lamp_without_a_name_is_called_after_its_model(hass, cloud) -> Non
     assert _device(hass, entry.runtime_data).name == "Maxspect LED E8"
 
 
-async def test_newer_report_ends_the_hold(hass, cloud) -> None:
+async def test_newer_report_ends_the_hold(hass, cloud, freezer) -> None:
     """One value holds several settings: what somebody else changed in it counts, also just after a write."""
     coordinator = await _setup(hass)
     await coordinator.async_write(lambda a: {"RGB": b"\1\2\3\4"})
@@ -649,6 +649,13 @@ async def test_newer_report_ends_the_hold(hass, cloud) -> None:
     for older in (REPORT["RGB"], "01020304", "01020305", "bad"):
         await _poll(hass, coordinator, cloud, RGB=older)
         assert coordinator.attrs["RGB"] == b"\1\2\3\6"
+    await _poll(hass, coordinator, cloud, RGB="00020306")
+    assert coordinator.attrs["RGB"] == b"\0\2\3\6" and not coordinator._held
+    # Time alone brings no newer value: the sensors are still from before the write
+    await coordinator.async_write(lambda a: {"RGB": b"\1\2\3\4"})
+    freezer.tick(25)
+    coordinator.async_update_listeners()
+    assert coordinator.attrs["_held"] == ["RGB"]
     await _poll(hass, coordinator, cloud, RGB="00020306")
     assert coordinator.attrs["RGB"] == b"\0\2\3\6" and not coordinator._held
     # Without a value from before the write there is no telling whether a report is from before it

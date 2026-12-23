@@ -11,6 +11,7 @@ import pytest
 import voluptuous as vol
 import yaml
 
+from homeassistant.components.light.reproduce_state import async_reproduce_states
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -115,6 +116,16 @@ async def test_every_action_can_be_called(hass, mock_gizwits_cloud, device_type,
         DOMAIN, action, {"entity_id": power, **CASES[device_type][1][action]}, blocking=True
     )
     mock_gizwits_cloud.async_set_attrs.assert_awaited()
+
+
+async def test_scene_brings_back_an_effect_without_a_color(hass, mock_gizwits_cloud) -> None:
+    await _setup(hass, mock_gizwits_cloud, DEVICE_TYPE_LED_E8, MODE=0, RGB=test_device_e8.RAINBOW)
+    light = next(state for state in hass.states.async_all("light") if state.entity_id.endswith("mood_light"))
+    assert light.attributes["effect"] == "Breathing Rainbow"
+    await hass.services.async_call("light", "turn_off", {"entity_id": light.entity_id}, blocking=True)
+    assert hass.states.get(light.entity_id).state == "off"
+    await async_reproduce_states(hass, [light])
+    assert hass.states.get(light.entity_id).attributes["effect"] == "Breathing Rainbow"
 
 
 def _fields(schema: object) -> dict[str, bool]:

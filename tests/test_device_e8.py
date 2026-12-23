@@ -73,7 +73,7 @@ def act(name, attrs, **data):
 
 
 def refused(call, *args, **kwargs) -> None:
-    with pytest.raises(ServiceValidationError):
+    with pytest.raises(ServiceValidationError, match="^(?!.*mode mode)"):
         call(*args, **kwargs)
 
 

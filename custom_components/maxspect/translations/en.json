@@ -56,7 +56,7 @@
     },
     "error": {
       "cannot_connect": "Failed to connect to the device. Check the IP address and ensure the device is on the same network.",
-      "cloud_auth_failed": "Wrong login. Check the email, the password and the region.",
+      "cloud_auth_failed": "Wrong login. Check the email, the password and the region. An app login with Google or Facebook does not work here.",
       "cloud_cannot_connect": "Cannot reach the cloud, or it did not answer correctly. Try again in a few minutes.",
       "cloud_device_not_found": "Login succeeded but no supported Maxspect devices were found on this account. Check that the device is bound to this account in the Syna-G+ app, and that the correct region is selected.",
       "cloud_no_new_device": "This account has no other light or aquarium to add. Devices that are already set up are left out. To add a pump, start again and choose Gyre pump.",

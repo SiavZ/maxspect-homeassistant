@@ -627,6 +627,7 @@ class MaxspectClient:
         """Validate and merge named attributes, preserving existing valid values."""
         accepted = dict(attrs)
         state = self._state
+        mode_before = state.mode
         for name, low, high in (("Mode", 0, 5), ("Time_Feed", 5, 120), ("Wash", 0, 100)):
             if name not in accepted:
                 continue
@@ -702,6 +703,8 @@ class MaxspectClient:
                 )
         if state._initialized_models == {20, 21}:
             state._model_initialized = True
+        if state.mode == MODE_FEED != mode_before:
+            state.generic_attrs.pop("Countdown_Feed", None)  # the pump keeps the one of the last feeding
         state.generic_attrs.update(accepted)
         return accepted
 

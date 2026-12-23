@@ -282,7 +282,7 @@ def _ready(attrs: Attrs, *modes: int, during_demo: bool = False) -> None:
     if not during_demo and _demo_blocks(attrs):
         refuse("The schedule demo is running. Stop it first.")
     if modes and mode not in modes:
-        names = " or ".join(MODES[item] for item in modes)
+        names = " or ".join(MODES[item].removesuffix(" mode") for item in modes)
         refuse(f"This works only in {names} mode. Change the mode first.")
 
 

@@ -34,14 +34,20 @@ class DescribedLight(DescribedEntity, LightEntity):
 
     def __init__(self, coordinator: MaxspectCoordinator, description: Light) -> None:
         super().__init__(coordinator, description)
-        self._attr_color_mode = ColorMode.RGB if description.rgb else ColorMode.ONOFF
-        self._attr_supported_color_modes = {self._attr_color_mode}
+        self._attr_supported_color_modes = {ColorMode.RGB if description.rgb else ColorMode.ONOFF}
         if description.effects:
             self._attr_supported_features = LightEntityFeature.EFFECT
             self._attr_effect_list = list(description.effects)
 
     def _part(self, name: str) -> Any:
         return (self._read() or {}).get(name)
+
+    @property
+    def color_mode(self) -> ColorMode:
+        # An effect without a color: a scene restores it only when the mode does not promise one.
+        if self.effect and self.rgb_color is None:
+            return ColorMode.ONOFF
+        return next(iter(self.supported_color_modes))
 
     @property
     def is_on(self) -> bool | None:

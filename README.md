@@ -185,7 +185,7 @@ for each pump. **Automatic** uses device metadata. These options only
 identify the hardware in Home Assistant; they do not reprogram the pumps.
 
 Choose the region where your app account is hosted, which may differ from
-your physical location. If login reports "user does not exist", check the
+your physical location. If the form says "Wrong login", check the
 region as well as the credentials. An XF350CE account used in Europe was
 successfully authenticated using the United States region. The app itself uses
 United States unless you chose another region there; the form starts with Europe.
@@ -194,7 +194,9 @@ United States unless you chose another region there; the form starts with Europe
 2. Search for "Maxspect"
 3. Select **Gyre pump (local network and cloud)** and enter its **IP address**,
    or select **Light or aquarium (cloud)**, which needs no address
-4. Enter your **Syna-G+ app login** (email, password, region)
+4. Enter your **Syna-G+ app login** (email, password, region). An account that
+   you open with the Google or Facebook button has no password and does not work
+   here
 5. If the account has several devices of this kind, choose the one to add: for a
    pump, the one that has the IP address you entered. Repeat these steps for the
    next one
