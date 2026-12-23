@@ -311,6 +311,93 @@ async def test_power_on_does_not_end_a_feeding_reported_during_a_failing_read(co
     coordinator.cloud.async_set_mode.assert_not_awaited()
 
 
+async def _never(did):
+    await asyncio.Event().wait()
+
+
+@pytest.mark.parametrize(("mode", "refusal"), [(3, "The pump is off"), (2, "paused for feeding")])
+@pytest.mark.parametrize("sent_first", [False, True])
+async def test_older_cloud_status_does_not_undo_what_was_sent(coordinator, lan, mode, refusal, sent_first):
+    """Also a status asked for just after the write: the cloud can be slow to show it."""
+    async def read(did):
+        coordinator.cloud.async_get_device_status.side_effect = None  # the write itself asks too
+        if not sent_first:
+            await coordinator.async_set_mode(mode)
+        return {"attr": {"Mode": 1, "Time_Feed": 25}}
+
+    lan.side_effect = DOWN
+    coordinator.client._last_traffic = time.monotonic()
+    coordinator.cloud.async_get_device_status.return_value = {"attr": {"Mode": 1}}
+    if sent_first:
+        await coordinator.async_set_mode(mode)
+    coordinator.cloud.async_get_device_status.side_effect = read
+    coordinator.cloud.async_set_mode.reset_mock()
+    await coordinator.async_seed_from_cloud(fallback=True)
+    assert (coordinator.client.state.mode, coordinator.attrs["Time_Feed"]) == (mode, 25)
+    assert bool(coordinator.attrs.get("_feeding_until")) == (mode == 2)
+    coordinator.cloud.async_set_mode.reset_mock()
+    with pytest.raises(HomeAssistantError, match=refusal):
+        await press(coordinator, "run_mode", "Water movement")
+    coordinator.cloud.async_set_mode.assert_not_awaited()
+
+    coordinator._sent_at["Mode"] -= 60
+    await coordinator.async_seed_from_cloud(fallback=True)
+    assert coordinator.client.state.mode == 1  # and later the cloud counts again
+
+
+async def test_second_step_through_the_cloud_builds_on_the_mode_of_the_first(coordinator, lan):
+    """The cloud is asked once: right after a write it can still say the mode from before."""
+    lan.side_effect = DOWN
+    coordinator.cloud.async_get_device_status.side_effect = [{"attr": {"Mode": 1}}, {"attr": {"Mode": 3}}]
+    await act(coordinator, "set_gyre_flow", FLOW)
+    coordinator.cloud.async_get_device_status.assert_awaited_once()
+    coordinator.cloud.async_set_attrs.assert_awaited_once()
+
+
+@pytest.mark.parametrize("known_from", ["pump", "here", "before a restart"])
+async def test_power_on_does_not_end_a_known_feeding(coordinator, lan, known_from):
+    """Neither the LAN nor the cloud can say the mode."""
+    client = coordinator.client
+    if known_from == "pump":
+        client._process_push(MODE_1[:-1] + b"\2")
+    else:
+        await coordinator.async_set_mode(2)
+    if known_from == "before a restart":
+        coordinator.client._state = type(client.state)()
+    lan.reset_mock()
+    lan.side_effect = DOWN
+    client._last_traffic = time.monotonic() - 3600
+    coordinator.cloud.async_get_device_status.side_effect = GizwitsCloudError("no answer")
+    with pytest.raises(HomeAssistantError, match="paused for feeding"):
+        await coordinator.async_set_power(True)
+    lan.assert_not_awaited()
+    coordinator.cloud.async_set_mode.assert_not_awaited()
+
+
+async def test_cancelled_write_ends_its_cloud_read(coordinator, lan):
+    lan.side_effect = DOWN
+    coordinator.cloud.async_get_device_status.side_effect = _never
+    write = asyncio.create_task(press(coordinator, "run_mode", "Water movement"))
+    async with asyncio.timeout(1):
+        while not (read := coordinator._mode_read):
+            await asyncio.sleep(0)
+    write.cancel()
+    await asyncio.wait({write, read}, timeout=1)
+    assert write.cancelled() and read.cancelled()
+
+
+async def test_write_that_outlives_the_unload_is_not_sent(coordinator, lan):
+    async def read(did):
+        coordinator._shutdown_requested = True
+        return {"attr": {"Mode": 1}}
+
+    lan.side_effect = DOWN
+    coordinator.cloud.async_get_device_status.side_effect = read
+    with pytest.raises(HomeAssistantError, match="reloaded"):
+        await press(coordinator, "run_mode", "Water movement")
+    coordinator.cloud.async_set_mode.assert_not_awaited()
+
+
 async def test_unload_ends_a_list_after_the_step_that_runs(coordinator, lan):
     unload = None
 

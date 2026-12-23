@@ -125,7 +125,7 @@ made-up data, so please read [First test on a real device](#first-test-on-a-real
 | Gyre XF330CE / XF350CE | Power, run mode, wave pattern and speed per pump, feeding and its duration, pump models, cleaning reminder, clock, factory reset (off by default), schedules |
 | LED L165 | Power, mode, 6 channels, color temperature mode, moonlight with lunar cycle, acclimation, schedule, demo and preview, temperature warning |
 | LED L260 / L265 / L290 | Power, mode, 6 channels, color temperature level, moonlight with lunar cycle, acclimation, photo light, schedule, demo and preview, key sound |
-| LED E8 | Power, mode, 8 channels, color temperature level, mood light, moon cycle, auto programmes (cloud pattern, power saving, acclimation), photo light, schedule, demo, fan speed |
+| LED E8 | Power, mode, 8 channels, color temperature level, mood light, moon cycle, auto programmes (cloud pattern, power saving, acclimation), photo light, schedule, demo and preview, fan speed |
 | Aquarium 20 | Power, light with its mode, colors and times, night light, circulation pump, night mode, heater, probes and their correction, alarms, child lock |
 | Aquarium system | Run mode (normal, off, water change, feeding), main pump, skimmer, Gyre flow pumps, presets, refugium light, temperature and water level alarms, child lock |
 
@@ -335,9 +335,10 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
   the channels together can fail: use a script that sets the mode first.
 - **No questions asked.** Where the app asks "are you sure?" (power on, pump
   off, forced heating, heater off), Home Assistant does it at once.
-- **A Gyre pump that is off or paused for feeding stays that way** until you
-  turn it on or press *Resume pumps*. Other settings, and also *Start feeding
-  pause* on a pump that is off, are refused.
+- **A Gyre pump that is off stays off** until you turn it on, and one that is
+  paused for feeding stays paused until its time is over or you press *Resume
+  pumps*. Everything else but power off is refused, also turning on a paused
+  pump and *Start feeding pause* on a pump that is off.
 - **The pump has to say its mode first.** Right after a connection Home Assistant
   waits up to 10 seconds for it before it sends anything but power on or off.
 - **Changed the pump in the app while Home Assistant was not connected to it?**

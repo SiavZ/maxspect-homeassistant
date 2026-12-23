@@ -106,6 +106,8 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         self._unreported: set[str] = set()
         # When the pump itself reported a value last (monotonic).
         self._pushed_at: dict[str, float] = {}
+        # When a value was last sent to the pump through the cloud (monotonic).
+        self._sent_at: dict[str, float] = {}
         self._mode_read: asyncio.Task[dict[str, Any]] | None = None
         self._cancel_follow_up: CALLBACK_TYPE | None = None
         self._shown_info: dict[str, str] = {}
@@ -400,6 +402,8 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         await self._ensure_cloud_ready()
         if guarded:  # last, because the pump or the user may have turned it off during the requests
             self._stop_if_turning_off()
+            if self._shutdown_requested:
+                raise HomeAssistantError("The integration was just reloaded. Try again.")
             if self._pushed_at.get("Mode", -1) >= started:
                 now = self.client.reported_mode
             if text := protection(now, changes):
@@ -412,6 +416,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         except GizwitsCloudError as err:
             _LOGGER.error("Cloud control failed: %s", err)
             raise
+        self._sent_at.update(dict.fromkeys(changes, time.monotonic()))
         self._unreported.update(changes)
         self.client.expect_models(changes)
         state = self.client.state
@@ -616,8 +621,9 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             return
 
         state = self.client.state
-        # What the pump itself said during the request is newer.
+        # Newer: what the pump itself said during the request, and what was sent to it since shortly before.
         newer = {name for name, when in self._pushed_at.items() if when >= started}
+        newer |= {name for name, when in self._sent_at.items() if when >= started - _WRITE_COOLDOWN}
         if "Mode" in newer:
             newer.add("Bak24")
         attrs = self.client.apply_attributes({

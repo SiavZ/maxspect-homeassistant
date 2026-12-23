@@ -53,10 +53,16 @@ def _check_ready(attrs: Attrs) -> None:
 
 
 def set_mode(attrs: Attrs, mode: int) -> Changes:
-    """The power switch and the feeding buttons. When the pump forbids it, the sending code says so."""
+    """The power switch and the feeding buttons. When the pump forbids it, the sending code says so.
+
+    That code allows power on while it does not know the mode, so a feeding known from before counts here.
+    """
     changes: dict[str, Any] = {"Mode": mode}
+    now = dt_util.utcnow().timestamp()
+    if mode == MODE_ON and (attrs.get("Mode") == MODE_FEED or attrs.get("_feeding_until", 0) > now):
+        refuse(protection(MODE_FEED, changes))
     if mode == MODE_FEED:
-        changes["_feeding_until"] = dt_util.utcnow().timestamp() + attrs["Time_Feed"] * 60 + _FEEDING_GRACE
+        changes["_feeding_until"] = now + attrs["Time_Feed"] * 60 + _FEEDING_GRACE
     return changes
 
 

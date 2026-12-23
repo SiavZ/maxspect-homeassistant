@@ -338,6 +338,17 @@ async def test_silent_connection_confirms_nothing(connect):
     assert client.live_mode is None
 
 
+async def test_silent_connection_is_asked_for_the_mode_first(connect):
+    pump = FakePump(accept=())
+    client = await connect(pump)
+    client._last_traffic -= 3600
+    pump.on_write = lambda pump: None
+    pump.stored = _write_payload({"Mode": 3})[1:]  # what it answers when asked
+    with pytest.raises(MaxspectWriteStopped, match="pump is off"):
+        await client.async_write_attrs({"Time_Feed": 15})
+    assert pump.writes == []
+
+
 async def test_program_changed_while_disconnected_is_not_overwritten(connect):
     pump = FakePump(reports=({"Mode": 1}, {"Manual": MANUAL}))
     client = await connect(pump)

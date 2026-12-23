@@ -706,6 +706,7 @@ def test_output(monkeypatch) -> None:
         (Sensor, "acclimation_level", lamp(energy_saving=saving("03 05 50 16 00 06 00 0A 3C 05")), 80),
         (Sensor, "acclimation_level", lamp(energy_saving=saving("03 05 50 16 00 06 00 0A 3C 00")), 100),
         (Sensor, "acclimation_level", lamp(energy_saving=saving("03 05 50 16 00 06 00 1E 32 02")), 97),  # 96.67
+        (Sensor, "acclimation_level", lamp(energy_saving=saving("03 05 50 16 00 06 00 0A 00 14")), 0),
         (Select, "demo", lamp(quick_display=bytes((2, 0, 0))), "Loop"),
         (Select, "photo_lighting", lamp(photo_lighting=bytes((80, 80, 80, 80, 20, 20, 20, 20))), "SPS"),
         (Select, "photo_lighting", lamp(), "Custom"), (Select, "photo_lighting", {}, None),
