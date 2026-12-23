@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, timedelta
 import logging
@@ -30,6 +30,7 @@ from .api import (
     MaxspectWriteStopped,
     _mode_from_report,
     _mode_matches_request,
+    changed_elsewhere,
     protection,
 )
 from .cloud import GizwitsCloudAuthError, GizwitsCloudClient, GizwitsCloudError
@@ -146,6 +147,8 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         # The mode value written by the last cloud command (used to reapply
         # the optimistic state when a stale LAN push arrives during cooldown).
         self._pending_mode: int = MODE_ON
+        # The modes from before the writes of this cooldown: only a report of these can be stale.
+        self._stale_modes: set[int] = set()
 
         # Cloud client for write operations (may be None for legacy entries)
         self.cloud: GizwitsCloudClient | None = None
@@ -181,11 +184,14 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             self._write_lock_until = 0.0
         if time.monotonic() < self._write_lock_until:
             state = self.client.state
-            if reported_mode is not None and _mode_matches_request(self._pending_mode, reported_mode):
-                # Device confirmed our write via LAN — lift cooldown early.
+            if reported_mode is not None and (
+                _mode_matches_request(self._pending_mode, reported_mode)
+                or reported_mode in (MODE_FEED, MODE_OFF) and reported_mode not in self._stale_modes
+            ):
+                # Device confirmed our write via LAN, or somebody turned it off or feeds — lift cooldown early.
                 _LOGGER.debug(
-                    "Device confirmed mode=%d via LAN, lifting write cooldown",
-                    self._pending_mode,
+                    "Device reported mode=%d after mode=%d, lifting write cooldown",
+                    reported_mode, self._pending_mode,
                 )
                 self._write_lock_until = 0.0
             else:
@@ -240,7 +246,19 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                 self._mode_read.cancel()
             # Without a duration from the pump, also not an old one: the longest it can have.
             minutes = self.saved_settings.get("Time_Feed", 120)
-            await self.async_write(lambda attrs: set_mode({"Time_Feed": minutes, **attrs}, mode))
+            try:
+                await self.async_write(lambda attrs: set_mode({"Time_Feed": minutes, **attrs}, mode))
+            except GizwitsCloudError as err:
+                if mode != MODE_FEED:
+                    raise
+                raise HomeAssistantError(
+                    f"{str(err).rstrip('.')}. The pumps may pause all the same. Then resume them yourself: "
+                    "Home Assistant will not do it."
+                ) from err
+            finally:
+                # It may have waited longer than the unload did: do not leave its connection open.
+                if mode == MODE_OFF and self._shutdown_requested:
+                    await self.client.async_disconnect()
 
     @property
     def _pump_mode(self) -> int | None:
@@ -256,10 +274,14 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         if self.device_type != DEVICE_TYPE_GYRE:
             return state.generic_attrs
         raw = {name: value for name, value in state.generic_attrs.items() if name not in self._unreported}
-        # Off and feeding protect the pump, so telemetry alone is enough for them. Its "on" is not a
-        # mode: a running program shows the same.
+        # Off and feeding protect the pump, so telemetry alone is enough for them. Its "on" does not say
+        # which run mode, only that an earlier off or feeding is over.
         if state.mode in (MODE_FEED, MODE_OFF):
             raw["Mode"] = state.mode
+        elif raw.get("Mode") not in RUN_MODES and (
+            "Mode" in raw or self._pushed_at.get("Mode", -1) > self._sent_at.get("Mode", -1)
+        ):
+            raw["Mode"] = MODE_ON
         return raw
 
     @callback
@@ -294,7 +316,9 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         }
         if self.config_entry.pref_disable_polling:
             self.attrs["_polling_off"] = True
-        self._remember(self.product.remember(self.attrs))
+        if values := self.product.remember(self.attrs):
+            self._remember(values)
+            self._plan_follow_up({})
 
     def _remember(self, values: Mapping[str, Any]) -> None:
         """Keep "_" keys, also across restarts."""
@@ -314,12 +338,19 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
     async def async_write(self, build: Callable[[Attrs], Changes | None]) -> None:
         """Send what `build` makes of the newest known values, one write at a time."""
         sent: dict[str, Any] = {}
+        unloaded = self._shutdown_requested
         async with self._control_lock:
             # Waited here while the entry was unloaded: what this write remembers would be lost.
-            if self._shutdown_requested:
+            # A power off remembers nothing, and it must not get lost.
+            if unloaded or self._shutdown_requested and not self.client.turning_off:
                 raise HomeAssistantError("The integration was just reloaded. Try again.")
             self._rebuild_attrs()
             before = self.attrs
+            known = [before]
+            if self.device_type == DEVICE_TYPE_GYRE:
+                # The cloud and the pump can still tell the value from before a write of a moment ago.
+                reported = decode(self.product, self.client.state.generic_attrs)
+                known.append({name: value for name, value in reported.items() if name in before})
             changes = build(before)
             if changes is None:
                 return
@@ -327,11 +358,11 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             wires = [encode(self.product, call) for call in calls]
             try:
                 for call, wire in zip(calls, wires):
-                    if self._shutdown_requested:
+                    if self._shutdown_requested and not self.client.turning_off:
                         raise HomeAssistantError("The integration was reloaded before everything was sent.")
                     if wire:
                         with self._reauth_on_wrong_login():
-                            confirmed = await self._async_send(wire)
+                            confirmed = await self._async_send(wire, known)
                         if not confirmed:
                             self._hold(wire)
                     self._remember({name: value for name, value in call.items() if name.startswith("_")})
@@ -348,15 +379,18 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                     self.async_update_listeners()
                     self._plan_follow_up(sent)
 
-    async def _async_send(self, wire: dict[str, Any]) -> bool:
-        """Called under the control lock. True when the device already confirmed the values."""
+    async def _async_send(self, wire: dict[str, Any], known: Iterable[Mapping[str, Any]] = ()) -> bool:
+        """Called under the control lock. True when the device already confirmed the values.
+
+        `known` is what the values were made from, see changed_elsewhere().
+        """
         if self.device_type == DEVICE_TYPE_GYRE:
-            return await self._async_send_gyre(wire)
+            return await self._async_send_gyre(wire, known)
         await self._ensure_cloud_ready()
         await self.cloud.async_set_attrs(wire, did=self._cloud_did)
         return False
 
-    async def _async_send_gyre(self, wire: dict[str, Any]) -> bool:
+    async def _async_send_gyre(self, wire: dict[str, Any], known: Iterable[Mapping[str, Any]]) -> bool:
         """Send over the LAN when that is selected, else or after that through the cloud.
 
         True when the pump confirmed the values.
@@ -372,7 +406,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                 if only_mode:
                     await self.client.async_set_mode(mode)
                 else:
-                    await self.client.async_write_attrs(changes)
+                    await self.client.async_write_attrs(changes, known)
             except MaxspectWriteStopped as err:
                 raise HomeAssistantError(str(err)) from err
             except (MaxspectConnectionError, OSError) as err:
@@ -391,37 +425,54 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         if self.cloud is None:
             _LOGGER.error("Cloud control unavailable: credentials not configured")
             raise GizwitsCloudError("Cloud credentials not configured")
-        guarded, now = changes != {"Mode": MODE_OFF}, None
+        guarded = changes != {"Mode": MODE_OFF}
+        status: Mapping[str, Any] = {}
         if guarded:
             self._stop_if_turning_off()
             try:
-                now = await self._async_mode_before_cloud_write(started, lan_failed)
+                status = await self._async_status_before_cloud_write(started, lan_failed)
             except GizwitsCloudError:
                 if protection(None, changes):
                     raise  # only power on does not need to know
-        await self._ensure_cloud_ready()
-        if guarded:  # last, because the pump or the user may have turned it off during the requests
+
+        def mode_now() -> int | None:
+            return self.client.reported_mode if self._pushed_at.get("Mode", -1) >= started else status.get("Mode")
+
+        def check() -> None:
+            """Directly before each request: somebody may have changed something during the one before."""
+            if not guarded:
+                return
             self._stop_if_turning_off()
             if self._shutdown_requested:
                 raise HomeAssistantError("The integration was just reloaded. Try again.")
-            if self._pushed_at.get("Mode", -1) >= started:
-                now = self.client.reported_mode
-            if text := protection(now, changes):
+            reported = decode(self.product, self.client.state.generic_attrs)
+            if text := (
+                protection(mode_now(), changes)
+                or changed_elsewhere(changes, status, known) or changed_elsewhere(changes, reported, known)
+            ):
                 raise HomeAssistantError(text)
-        try:
-            if only_mode:
-                await self.cloud.async_set_mode(mode, did=self._cloud_did)
-            else:
-                await self.cloud.async_set_attrs(wire, did=self._cloud_did)
-        except GizwitsCloudError as err:
-            _LOGGER.error("Cloud control failed: %s", err)
-            raise
+
+        # Else the start of the feeding did arrive over the LAN, and only the pump's answer got lost.
+        if not lan_failed or mode != MODE_FEED or mode_now() != MODE_FEED:
+            await self._ensure_cloud_ready()
+            check()
+            try:
+                if only_mode:
+                    await self.cloud.async_set_mode(mode, did=self._cloud_did, check=check)
+                else:
+                    await self.cloud.async_set_attrs(wire, did=self._cloud_did, check=check)
+            except GizwitsCloudError as err:
+                _LOGGER.error("Cloud control failed: %s", err)
+                raise
         self._sent_at.update(dict.fromkeys(changes, time.monotonic()))
         self._unreported.update(changes)
         self.client.expect_models(changes)
         state = self.client.state
         if mode is not None:
             # Suppress stale LAN pushes until the device confirms the new mode.
+            if time.monotonic() >= self._write_lock_until:
+                self._stale_modes.clear()
+            self._stale_modes.add(state.mode)
             self._pending_mode = mode
             self._write_lock_until = time.monotonic() + _WRITE_COOLDOWN
             # Optimistic state update so the UI reflects the change immediately.
@@ -431,15 +482,15 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         self.async_set_updated_data(state)
         return False
 
-    async def _async_mode_before_cloud_write(self, started: float, lan_failed: bool) -> int | None:
+    async def _async_status_before_cloud_write(self, started: float, lan_failed: bool) -> Mapping[str, Any]:
         """A mode remembered from an earlier connection could start a pump that is off by now."""
         if time.monotonic() < self._write_lock_until:
-            return self._pump_mode  # just sent from here, nobody else shows it yet
+            return {"Mode": self._pump_mode}  # just sent from here, nobody else shows it yet
 
         # After a failed LAN write the connection may be dead without a sign of it.
         alive = not lan_failed or self._pushed_at.get("Mode", -1) >= started
         if (mode := self.client.reported_mode if lan_failed else self.client.live_mode) is not None and alive:
-            return mode
+            return {"Mode": mode}
         # A task of its own, because a power off must not wait for the answer.
         self._mode_read = read = self.hass.async_create_task(self._async_cloud_attrs())
         try:
@@ -449,7 +500,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             read.cancel()
         if read.cancelled():
             raise HomeAssistantError("The pump is being turned off.")
-        return _mode_from_report(read.result())
+        return {**decode(self.product, read.result()), "Mode": _mode_from_report(read.result())}
 
     def _stop_if_turning_off(self) -> None:
         if self.client.turning_off:
@@ -503,6 +554,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                 await self.async_write(build)
             except (GizwitsCloudError, HomeAssistantError) as err:
                 _LOGGER.warning("The later write that ends an earlier one failed: %s", err)
+            if self._cancel_follow_up is None:  # failed, or not due because the clock was set back
                 self._plan_follow_up({}, 60)
 
         @callback

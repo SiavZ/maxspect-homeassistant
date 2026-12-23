@@ -8,6 +8,7 @@ Gyre LAN commands. Cloud status supplements attributes received over LAN.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import json
 import logging
 import time
@@ -166,15 +167,22 @@ class GizwitsCloudClient:
         error.code = code
         raise error
 
-    async def _request(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
-        """Send a request with a token. Log in again once when the token is rejected."""
+    async def _request(
+        self, method: str, path: str, *, check: Callable[[], None] = lambda: None, **kwargs: Any
+    ) -> dict[str, Any]:
+        """Send a request with a token. Log in again once when the token is rejected.
+
+        `check` can still stop it with an exception: a login takes time.
+        """
         token = await self._valid_token()
+        check()
         try:
             return await self._send(method, path, token=token, **kwargs)
         except GizwitsCloudError as err:
             if err.code not in _TOKEN_REJECTED:
                 raise
         token = await self._valid_token(rejected=token)
+        check()
         return await self._send(method, path, token=token, **kwargs)
 
     # -- Authentication ------------------------------------------------
@@ -293,16 +301,20 @@ class GizwitsCloudClient:
 
     # -- Device control ------------------------------------------------
 
-    async def async_set_attrs(self, attrs: dict[str, Any], did: str | None = None) -> None:
-        """Send several attributes to the device in one call."""
+    async def async_set_attrs(
+        self, attrs: dict[str, Any], did: str | None = None, check: Callable[[], None] = lambda: None
+    ) -> None:
+        """Send several attributes to the device in one call. `check` runs directly before each attempt."""
         await self._request(
-            "POST", f"/app/control/{self._target(did)}", payload={"attrs": attrs},
+            "POST", f"/app/control/{self._target(did)}", payload={"attrs": attrs}, check=check,
         )
         _LOGGER.debug("Cloud control OK: %s", ", ".join(attrs))
 
-    async def async_set_mode(self, mode: int, did: str | None = None) -> None:
+    async def async_set_mode(
+        self, mode: int, did: str | None = None, check: Callable[[], None] = lambda: None
+    ) -> None:
         """Send a Mode control command to the device (Gyre devices)."""
-        await self.async_set_attrs({"Mode": mode}, did)
+        await self.async_set_attrs({"Mode": mode}, did, check)
 
     async def async_get_device_status(
         self, did: str | None = None,

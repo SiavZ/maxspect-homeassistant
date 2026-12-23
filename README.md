@@ -136,8 +136,9 @@ made-up data, so please read [First test on a real device](#first-test-on-a-real
 - Groups, rooms, names, themes, account pages and Wi-Fi setup.
 - Firmware updates, restarting a device and its password lock.
 - LAN control of anything but the Gyre pump and the ICV6 devices.
-- Trying a fan speed on the E8 or custom colors on the Aquarium 20 before saving:
-  Home Assistant stores the value at once.
+- Trying a value before saving it: the fan speed of the E8, the custom colors of
+  the Aquarium 20 and the brightness of all channels in mode Manual (E8 and
+  L260/L290). Home Assistant stores the value at once.
 
 ## Installation
 
@@ -194,8 +195,9 @@ United States unless you chose another region there; the form starts with Europe
 3. Select **Gyre pump (local network and cloud)** and enter its **IP address**,
    or select **Light or aquarium (cloud)**, which needs no address
 4. Enter your **Syna-G+ app login** (email, password, region)
-5. If the account has several lights or aquariums, choose the one to add.
-   Repeat these steps for the next one
+5. If the account has several devices of this kind, choose the one to add: for a
+   pump, the one that has the IP address you entered. Repeat these steps for the
+   next one
 
 If the password changes, Home Assistant asks for the new one. Until then a device
 does not send the refused password again for 15 minutes, or until it is reloaded.
@@ -344,10 +346,11 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
 - **Changed the pump in the app while Home Assistant was not connected to it?**
   Press *Refresh schedule and settings* before you change its flow here.
 - **Feeding.** Home Assistant ends a feeding that it started: on the Gyre 15
-  seconds after its duration, on the Aquarium system with the next poll. The
-  Aquarium system therefore needs "Enable polling for updates" switched on. If
-  the Gyre cannot be reached at that moment, Home Assistant tries again every
-  minute for 10 minutes. After that, press *Resume pumps*.
+  seconds after its countdown, on the Aquarium system with the first poll that
+  comes 45 seconds or more after its duration. The Aquarium system therefore
+  needs "Enable polling for updates" switched on. If the Gyre cannot be reached
+  at that moment, Home Assistant tries again every minute for 10 minutes. After
+  that, press *Resume pumps*.
 - **Aquarium 20.** After turning the circulation pump on again, check that the
   water moves. The direction of its power switch comes from the app and has not
   been checked on a real tank. The light must stay on for at least 4 hours, also
@@ -355,6 +358,9 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
   is refused too, go through a time in between. Between two presses of *Toggle
   light*, wait until *Light on* has changed.
 - **E8.** After a schedule change, set power saving again if you use it.
+- **L165.** The app has no off button for this light. *Power* uses the off mode
+  from the light's own list of modes, which has not been checked on a real light.
+  Opening the light in the app while it is off sets it to mode Manual.
 
 ### First test on a real device
 

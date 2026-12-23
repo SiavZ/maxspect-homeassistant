@@ -37,7 +37,7 @@
       },
       "device": {
         "title": "Choose the device",
-        "description": "This account has several devices. Choose the one to add.",
+        "description": "Choose the device to add. For a pump, choose the one that has the IP address you entered: Home Assistant cannot check that.",
         "data": {
           "cloud_did": "Device"
         }
@@ -60,7 +60,7 @@
       "cloud_cannot_connect": "Cannot reach the cloud, or it did not answer correctly. Try again in a few minutes.",
       "cloud_device_not_found": "Login succeeded but no supported Maxspect devices were found on this account. Check that the device is bound to this account in the Syna-G+ app, and that the correct region is selected.",
       "cloud_no_new_device": "This account has no other light or aquarium to add. Devices that are already set up are left out. To add a pump, start again and choose Gyre pump.",
-      "cloud_no_new_pump": "This account has no Gyre pump that is not set up yet. To add a light or an aquarium, start again and choose Light or aquarium.",
+      "cloud_no_new_pump": "This account has no Gyre pump that is not set up yet. If a pump has a new IP address, remove its old entry from Home Assistant first. To add a light or an aquarium, start again and choose Light or aquarium.",
       "wrong_account": "This device is not on the account in this region. Check the region.",
       "unknown": "An unexpected error occurred."
     },
@@ -200,7 +200,7 @@
         },
         "stretch": {
           "name": "Stretch",
-          "description": "Makes the day longer, or shorter with a negative number."
+          "description": "Makes the day longer, or shorter with a negative number. Not for a schedule with light at midnight."
         }
       }
     },
@@ -224,7 +224,7 @@
         },
         "region": {
           "name": "Reef",
-          "description": "Where the reef is. Leave it out to use your own sunrise and sunset."
+          "description": "Where the reef is. Leave it out to use your own sunrise and sunset. The light cannot store Great Barrier Reef by name: Home Assistant and the app show it as Custom afterwards."
         },
         "sunrise": {
           "name": "Sunrise",
@@ -276,7 +276,7 @@
       "fields": {
         "pump_a": {
           "name": "Pump A",
-          "description": "pattern and speed (-100 to 100 %, negative is reverse). Depending on the pattern also min_speed, pulse_time, ramp_up, ramp_down, hold_high and hold_low, in seconds."
+          "description": "pattern and speed (-100 to 100 %, negative is reverse). Depending on the pattern also min_speed (the second speed, in the same steps of 10 % and lower than speed), and pulse_time, ramp_up, ramp_down, hold_high and hold_low in seconds."
         },
         "pump_b": {
           "name": "Pump B",

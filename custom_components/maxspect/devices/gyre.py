@@ -53,16 +53,23 @@ def _check_ready(attrs: Attrs) -> None:
 
 
 def set_mode(attrs: Attrs, mode: int) -> Changes:
-    """The power switch and the feeding buttons. When the pump forbids it, the sending code says so.
+    """The power switch and the feeding buttons.
 
-    That code allows power on while it does not know the mode, so a feeding known from before counts here.
+    The sending code asks the pump, which may not know yet about an off or a feeding sent a moment ago.
+    Without a known mode only that code decides, but a feeding known from before counts here.
     """
     changes: dict[str, Any] = {"Mode": mode}
     now = dt_util.utcnow().timestamp()
-    if mode == MODE_ON and (attrs.get("Mode") == MODE_FEED or attrs.get("_feeding_until", 0) > now):
-        refuse(protection(MODE_FEED, changes))
+    until = attrs.get("_feeding_until", 0)
+    known = attrs.get("Mode", MODE_FEED if until > now else None)
+    if known is not None and (text := protection(known, changes)):
+        refuse(text)
     if mode == MODE_FEED:
         changes["_feeding_until"] = now + attrs["Time_Feed"] * 60 + _FEEDING_GRACE
+        changes["_feeding_minutes"] = attrs["Time_Feed"]
+        changes["_countdown_before"] = attrs.get("Countdown_Feed", b"").hex()
+    elif until:
+        changes["_feeding_until"] = 0
     return changes
 
 
@@ -84,13 +91,25 @@ def _plan_feeding_end(
 
 
 def _remember(attrs: Attrs) -> dict[str, Any]:
-    """The feeding started here is over when the pump reports another mode."""
-    until = attrs.get("_feeding_until")
-    if until and (
-        attrs.get("Mode", MODE_FEED) != MODE_FEED
-        or dt_util.utcnow().timestamp() > until + _FEEDING_MISSED
-    ):
+    """The feeding started here is over when the pump reports another mode.
+
+    Like the app, the end follows the first countdown the pump reports, until then its feeding duration.
+    """
+    until, now = attrs.get("_feeding_until"), dt_util.utcnow().timestamp()
+    if not until:
+        return {}
+    if attrs.get("Mode", MODE_FEED) != MODE_FEED or now > until + _FEEDING_MISSED:
         return {"_feeding_until": 0}
+    if not (minutes := attrs.get("_feeding_minutes")):
+        return {}
+    countdown, before = attrs.get("Countdown_Feed", b""), attrs.get("_countdown_before")
+    if any(countdown) and not before:
+        return {"_countdown_before": countdown.hex()}  # can be left over from an earlier feeding
+    if any(countdown) and countdown.hex() != before:
+        left = countdown[0] * 3600 + countdown[1] * 60 + countdown[2]
+        return {"_feeding_until": now + left + _FEEDING_GRACE, "_feeding_minutes": 0}
+    if (reported := attrs.get("Time_Feed", minutes)) != minutes:
+        return {"_feeding_until": until + (reported - minutes) * 60, "_feeding_minutes": reported}
     return {}
 
 
@@ -343,7 +362,7 @@ PRODUCT = Product(
             build=_set_schedule,
         ),
     },
-    blobs={"Time": 7, "Manual": 62, "Auto": 781},
+    blobs={"Time": 7, "Manual": 62, "Auto": 781, "Countdown_Feed": 3},
     is_on=lambda attrs: None if "Mode" not in attrs else attrs["Mode"] != MODE_OFF,
     power=_power,
     remember=_remember,

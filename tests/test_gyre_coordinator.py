@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import timedelta
 import time
-from unittest.mock import AsyncMock, Mock, call, patch
+from unittest.mock import ANY, AsyncMock, Mock, call, patch
 
 import pytest
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
@@ -13,7 +13,9 @@ from pytest_homeassistant_custom_component.common import async_fire_time_changed
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 
-from custom_components.maxspect.api import MaxspectClient, MaxspectConnectionError, MaxspectWriteStopped
+from custom_components.maxspect.api import (
+    MaxspectClient, MaxspectConnectionError, MaxspectWriteStopped, changed_elsewhere,
+)
 from custom_components.maxspect.cloud import GizwitsCloudError
 from custom_components.maxspect.coordinator import MaxspectCoordinator
 from custom_components.maxspect.devices.gyre import PRODUCT, _end_feeding
@@ -64,6 +66,10 @@ async def test_off_and_feeding_in_telemetry_count_as_mode_but_on_does_not(coordi
         assert coordinator.attrs["Mode"] == mode
     coordinator.client._process_push(MODE_1)
     assert coordinator.attrs["Mode"] == 1
+    # Off is over. Which run mode the pump has is not known.
+    coordinator.client._process_push(MODE_1[:-1] + b"\3")
+    coordinator.client._process_push(telemetry(5))
+    assert coordinator.attrs["Mode"] == 5
 
 
 async def test_a_mode_sent_through_the_cloud_is_unknown_until_the_pump_reports_it(coordinator):
@@ -112,9 +118,13 @@ def lan(coordinator):
             if name in values:
                 client._process_push(bytes.fromhex(head) + bytes([values[name]]))
 
+    def write_attrs(values, known=()):
+        lan.known = known
+        return lan(values)
+
     lan = AsyncMock(side_effect=write)
     lan.errors = []
-    client.async_write_attrs = lan
+    client.async_write_attrs = write_attrs
     client._connected, client._writer = True, AsyncMock(close=Mock())
     client._process_push(MODE_1)
     return lan
@@ -155,6 +165,80 @@ async def test_cloud_takes_over_and_the_next_change_builds_on_the_sent_one(coord
     with patch("custom_components.maxspect.coordinator.time.monotonic", return_value=1e12):
         coordinator.async_update_listeners()
     assert "Manual" not in coordinator.attrs
+
+
+@pytest.mark.parametrize("seen", ["in the cloud", "over the LAN", "during the write"])
+async def test_edit_does_not_undo_a_change_of_the_other_pump(coordinator, lan, seen):
+    """Both pumps are one value. Pump B was changed on the phone while pump A is changed here."""
+    phone = {"Mode": 1, "Manual": "06000105000109".ljust(124, "0")}
+    report = lambda value: coordinator.client._process_push(bytes.fromhex("14000800000000" + value))
+    report(MANUAL)
+
+    async def read(did):
+        if seen != "in the cloud":
+            report(phone["Manual"])
+            return {"attr": {"Mode": 1}}
+        return {"attr": phone}
+
+    async def send(attrs, did, check):
+        report(phone["Manual"])
+        check()
+
+    coordinator.cloud.async_get_device_status.side_effect = read
+    if seen == "during the write":
+        coordinator.cloud.async_get_device_status.side_effect = [{"attr": {"Mode": 1}}]
+        coordinator.cloud.async_set_attrs.side_effect = send
+    lan.errors = [DOWN]
+    with pytest.raises(HomeAssistantError, match="Manual was changed somewhere else"):
+        await press(coordinator, "pump_a_speed", 80)
+    assert coordinator.cloud.async_set_attrs.await_count == (seen == "during the write")
+    # The LAN client gets the same to compare with
+    for value, stops in ((phone["Manual"], True), (MANUAL, False)):
+        assert bool(changed_elsewhere(lan.await_args.args[0], {"Manual": bytes.fromhex(value)}, lan.known)) == stops
+
+
+@pytest.mark.parametrize("mode", [2, 4])
+async def test_off_sent_through_the_cloud_counts_at_once(coordinator, lan, mode):
+    """The pump has not reported it yet, so the LAN client cannot know it."""
+    lan.errors = [DOWN]
+    await coordinator.async_set_mode(3)
+    lan.reset_mock()
+    with pytest.raises(HomeAssistantError, match="The pump is off"):
+        await coordinator.async_set_mode(mode)
+    lan.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("key", "value"), [("run_mode", "Water movement"), ("pump_a_speed", 80)])
+async def test_off_while_the_cloud_logs_in_again_stops_the_write(coordinator, lan, key, value):
+    async def send(attrs, did, check):
+        check()
+        coordinator.client._process_push(telemetry(3))
+        check()
+
+    coordinator.client._process_push(bytes.fromhex("14000800000000" + MANUAL))
+    coordinator.cloud.async_set_mode.side_effect = coordinator.cloud.async_set_attrs.side_effect = send
+    lan.errors = [DOWN]
+    with pytest.raises(HomeAssistantError, match="The pump is off"):
+        await press(coordinator, key, value)
+
+
+async def test_off_reported_just_after_a_cloud_write_counts(coordinator, lan):
+    """Else the run mode would be restored on a pump that somebody turned off."""
+    async def send(attrs, did, check):
+        coordinator.client._process_push(telemetry(3))
+        raise GizwitsCloudError("no answer")
+
+    lan.side_effect = DOWN
+    coordinator.cloud.async_set_attrs.side_effect = send
+    # An off from before an earlier write says nothing about this one
+    coordinator.client._process_push(MODE_1[:-1] + b"\3")
+    await coordinator.async_set_power(True)
+    coordinator.client._process_push(MODE_1)
+    coordinator.cloud.async_set_mode.reset_mock()
+    with pytest.raises(HomeAssistantError, match="no answer"):
+        await act(coordinator, "set_gyre_flow", FLOW)
+    coordinator.cloud.async_set_mode.assert_awaited_once()
+    assert (coordinator.attrs["Mode"], coordinator._write_lock_until) == (3, 0)
 
 
 @pytest.mark.parametrize(("error", "meanwhile"), [
@@ -210,6 +294,14 @@ async def test_cloud_write_looks_at_the_mode_of_now(coordinator, lan, in_cloud, 
     assert coordinator.cloud.async_set_mode.await_count == sent
 
 
+async def test_cut_telemetry_in_the_cloud_says_no_mode(coordinator, lan):
+    coordinator.cloud.async_get_device_status.return_value = {"attr": {"Bak24": "05"}}
+    lan.errors = [DOWN]
+    with pytest.raises(HomeAssistantError, match="has not reported its mode"):
+        await press(coordinator, "run_mode", "Water movement")
+    coordinator.cloud.async_set_mode.assert_not_awaited()
+
+
 async def test_mode_of_a_dead_connection_allows_no_cloud_write(coordinator, lan):
     """The LAN write got no answer, so the mode reported before it can be old."""
     coordinator.client._last_traffic = time.monotonic()
@@ -263,7 +355,7 @@ async def test_power_off_does_not_wait_for_a_slow_cloud_read(coordinator, lan):
         await coordinator.async_set_power(False)
     with pytest.raises(HomeAssistantError, match="being turned off"):
         await running
-    coordinator.cloud.async_set_mode.assert_awaited_once_with(3, did="test-did-001")
+    coordinator.cloud.async_set_mode.assert_awaited_once_with(3, did="test-did-001", check=ANY)
 
 
 async def test_no_cloud_read_starts_once_the_pump_is_being_turned_off(coordinator, lan):
@@ -364,6 +456,7 @@ async def test_power_on_does_not_end_a_known_feeding(coordinator, lan, known_fro
         await coordinator.async_set_mode(2)
     if known_from == "before a restart":
         coordinator.client._state = type(client.state)()
+        coordinator._pushed_at.clear()
     lan.reset_mock()
     lan.side_effect = DOWN
     client._last_traffic = time.monotonic() - 3600
@@ -415,10 +508,44 @@ async def test_unload_ends_a_list_after_the_step_that_runs(coordinator, lan):
     lan.assert_awaited_once_with({"Mode": 0})
 
 
+async def test_waiting_power_off_is_sent_during_the_unload(coordinator, lan):
+    go_on = asyncio.Event()
+
+    async def write(values):
+        if values != {"Mode": 3}:
+            await go_on.wait()
+        coordinator.client._process_push(MODE_1[:-1] + bytes([values["Mode"]]))
+
+    lan.side_effect = write
+    running = asyncio.create_task(press(coordinator, "run_mode", "Water movement"))
+    await asyncio.sleep(0)
+    off = asyncio.create_task(coordinator.async_set_power(False))
+    await asyncio.sleep(0)
+    unload = asyncio.create_task(coordinator.async_shutdown())
+    await asyncio.sleep(0)
+    go_on.set()
+    await asyncio.gather(running, off, unload)
+    assert lan.await_args_list == [call({"Mode": 0}), call({"Mode": 3})]
+    with pytest.raises(HomeAssistantError, match="reloaded"):
+        await coordinator.async_set_power(False)
+
+
+async def test_power_off_that_outlives_the_unload_closes_its_connection(coordinator, lan):
+    async def write(values):
+        coordinator._shutdown_requested = True  # the unload has not waited any longer
+
+    lan.side_effect = write
+    disconnect = coordinator.client.async_disconnect = AsyncMock()
+    await coordinator.async_set_power(False)
+    disconnect.assert_awaited_once()
+
+
 async def test_cloud_write_after_power_on_does_not_wait_for_the_report(coordinator, lan):
     coordinator.client._process_push(MODE_1[:-1] + b"\3")
     lan.errors = [DOWN, DOWN]
     await coordinator.async_set_power(True)
+    assert coordinator.client.state.is_on
+    coordinator.client._process_push(telemetry(3))  # from before it arrived
     assert coordinator.client.state.is_on
     await coordinator.async_write(lambda attrs: {"Wash": 90})
     coordinator.cloud.async_set_attrs.assert_awaited_once()
@@ -497,7 +624,7 @@ async def test_power_off_goes_before_waiting_writes(coordinator, lan):
     await off
     for result in await asyncio.gather(running, waiting, return_exceptions=True):
         assert isinstance(result, HomeAssistantError) and "being turned off" in str(result)
-    assert coordinator.cloud.async_set_mode.await_args_list == [call(3, did="test-did-001")]
+    assert coordinator.cloud.async_set_mode.await_args_list == [call(3, did="test-did-001", check=ANY)]
     coordinator.cloud.async_set_attrs.assert_not_awaited()
 
 
@@ -507,8 +634,9 @@ async def test_model_written_through_the_cloud_is_accepted_when_reported(hass, c
     lan.errors = [DOWN]
     assert coordinator.config_entry.options["model_a"] == coordinator.client.state.model_a == 1
     coordinator.client.state.model_a = 0
+    coordinator.cloud.async_get_device_status.return_value = {"attr": {"Mode": 5, "Model_A": 0, "Model_B": 1}}
     await press(coordinator, "pump_a_model", "XF350CE")
-    coordinator.cloud.async_set_attrs.assert_awaited_once_with({"Model_A": 1, "Model_B": 1}, did="test-did-001")
+    coordinator.cloud.async_set_attrs.assert_awaited_once_with({"Model_A": 1, "Model_B": 1}, did="test-did-001", check=ANY)
     models(1, 1)
     assert coordinator.client.state.model_a == 1
 
@@ -584,6 +712,63 @@ async def test_missed_end_does_not_end_another_feeding(hass, freezer, coordinato
     await _pass(hass, freezer, 5)
     lan.assert_not_awaited()
     assert coordinator._memory == {"_feeding_until": 0}
+
+
+@pytest.mark.parametrize("reports", [
+    # Countdown_Feed: the first one can be left over from an earlier feeding
+    ("14002000000000" "000a00", "14002000000000" "000900"),
+    ("14000000080000" "09",),  # Time_Feed
+])
+async def test_end_of_feeding_follows_the_pump(hass, freezer, coordinator, lan, reports):
+    coordinator.client._process_push(bytes.fromhex("14000000080000" "05"))
+    await coordinator.async_set_mode(2)
+    for report in reports:
+        coordinator.client._process_push(bytes.fromhex(report))
+    await _pass(hass, freezer, 9 * 60 + 14)
+    assert lan.await_count == 1
+    await _pass(hass, freezer, 2)
+    assert lan.await_args_list[1:] == [call({"Mode": 4})]
+
+
+async def test_running_pump_has_no_feeding_to_end(coordinator, lan):
+    """Else the timer would end a feeding that somebody starts on the phone later."""
+    await coordinator.async_set_mode(2)
+    assert coordinator.attrs["_feeding_until"]
+    coordinator.client._process_push(telemetry(5))
+    assert coordinator.attrs["_feeding_until"] == 0
+    # Sent through the cloud: no report is needed
+    coordinator.client._process_push(MODE_1)
+    await coordinator.async_set_mode(2)
+    lan.errors = [DOWN]
+    coordinator.cloud.async_get_device_status.return_value = {"attr": {"Mode": 2}}
+    await coordinator.async_set_mode(4)
+    assert coordinator.attrs["_feeding_until"] == 0
+
+
+async def test_feeding_ends_after_the_clock_was_set_back(hass, freezer, coordinator, lan):
+    await coordinator.async_set_mode(2)
+    freezer.tick(timedelta(hours=-1))
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(hours=2))  # the timer does not follow the clock
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert lan.await_count == 1
+    freezer.tick(timedelta(hours=1))
+    await _pass(hass, freezer, 16 * 60)
+    assert lan.await_args_list[1:] == [call({"Mode": 4})]
+
+
+@pytest.mark.parametrize("arrived", [True, False])
+async def test_feeding_whose_answer_got_lost(coordinator, lan, arrived):
+    lan.errors = [DOWN]
+    coordinator.cloud.async_get_device_status.return_value = {"attr": {"Mode": 2 if arrived else 1}}
+    coordinator.cloud.async_set_mode.side_effect = GizwitsCloudError("no answer.")
+    if arrived:
+        await coordinator.async_set_mode(2)
+        coordinator.cloud.async_set_mode.assert_not_awaited()
+        assert coordinator.attrs["Mode"] == 2 and coordinator._cancel_follow_up
+    else:
+        with pytest.raises(HomeAssistantError, match="^no answer. The pumps may pause all the same"):
+            await coordinator.async_set_mode(2)
+    assert bool(coordinator.attrs.get("_feeding_until")) == arrived
 
 
 def test_only_a_feeding_is_ended():

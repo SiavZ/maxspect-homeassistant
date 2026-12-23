@@ -97,7 +97,10 @@ def _set_run_mode(attrs: Attrs, option: str) -> Changes:
         until = dt_util.utcnow().timestamp() + duration * 300
         # The end is stored first, so that it is known also when the cloud's answer to the start gets lost.
         return [
-            {"_feeding_until": until, "_feeding_seen": False, "_countdown_before": _countdown(attrs)},
+            {
+                "_feeding_until": until, "_feeding_seen": False, "_feeding_missed": False,
+                "_countdown_before": _countdown(attrs),
+            },
             {"Mode_Run": mode},
         ]
     return {"Mode_Run": mode}
@@ -118,8 +121,11 @@ def _poll(attrs: Attrs) -> dict[str, Any] | None:
     told = mode is not None and "Mode_Run" in attrs["_reported"] and "Mode_Run" not in attrs["_held"]
     if told and attrs.get("_feeding_until"):
         over, seen = _feeding_is_over(attrs), attrs.get("_feeding_seen")
-        if mode != _FEEDING and (over or seen):
-            return {"_feeding_until": 0}
+        if mode != _FEEDING:
+            # Not at the first report: a start whose answer got lost can still show up. After the second one it
+            # was refused, and a feeding seen later is somebody else's.
+            gone = over or seen or attrs.get("_feeding_missed")
+            return {"_feeding_until": 0} if gone else {"_feeding_missed": True}
         if mode == _FEEDING and over:
             # The app, not the tank, ends a feeding. Much time left: somebody started a new one on the phone,
             # unless the tank did not answer and this is still the value from before.

@@ -12,7 +12,7 @@ from json import dumps
 import logging
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import aiohttp
 import pytest
@@ -137,6 +137,15 @@ async def test_rejected_token_logs_in_once_and_repeats(client, server, code, sta
     ]
     assert server.options[-1]["headers"]["X-Gizwits-User-token"] == "token-2"
     assert "X-Gizwits-User-token" not in server.options[2]["headers"]
+
+
+async def test_check_runs_after_each_login(client, server) -> None:
+    """The pump may have been turned off during the login."""
+    server.queue["control"] = [(400, {"error_code": 9006})]
+    check = Mock(side_effect=[None, ValueError])
+    with pytest.raises(ValueError):
+        await client.async_set_mode(1, check=check)
+    assert server.paths() == ["/app/login", "/app/control/d", "/app/login"]
 
 
 async def test_two_calls_with_a_rejected_token_log_in_once(client, server) -> None:

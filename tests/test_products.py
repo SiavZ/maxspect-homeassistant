@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from datetime import time, timedelta
-from unittest.mock import AsyncMock, call, patch
+from unittest.mock import ANY, AsyncMock, call, patch
 
 import pytest
 import voluptuous as vol
@@ -256,6 +256,21 @@ async def test_controls(hass, cloud, domain, service, entity, data, wire) -> Non
     await _setup(hass)
     await hass.services.async_call(domain, service, {"entity_id": entity, **data}, blocking=True)
     cloud.async_set_attrs.assert_awaited_once_with(wire, did=DID)
+
+
+@pytest.mark.parametrize(("on", "changes"), [(True, {}), (False, {"pump": 0, "RGB": "00ff8000"})])
+async def test_turning_off_what_is_off_is_no_error(hass, cloud, on, changes) -> None:
+    coordinator = await _setup(hass)
+    await _poll(hass, coordinator, cloud, **changes)
+    with patch.object(coordinator, "async_write", side_effect=ServiceValidationError("Not in this mode.")) as write:
+        for entity in ("switch.maxspect_lamp_pump", "light.maxspect_lamp_moon"):
+            turn_off = hass.services.async_call(entity.split(".")[0], "turn_off", {"entity_id": entity}, blocking=True)
+            if on:
+                with pytest.raises(ServiceValidationError, match="Not in this mode"):
+                    await turn_off
+            else:
+                await turn_off
+    assert write.await_count == 2
 
 
 async def test_action_errors(hass, cloud) -> None:
@@ -804,9 +819,9 @@ async def test_gyre_product_sits_next_to_the_gyre_classes(
     await hass.services.async_call(
         DOMAIN, "set_gyre_flow", {"entity_id": "switch.maxspect_my_gyre_pump_power"}, blocking=True
     )
-    send.assert_awaited_once_with({"Manual": b"\1" + bytes(61)})
+    send.assert_awaited_once_with({"Manual": b"\1" + bytes(61)}, ANY)
     await hass.services.async_call("number", "set_value", {"entity_id": feeding, "value": 20}, blocking=True)
-    send.assert_awaited_with({"Time_Feed": 20})
+    send.assert_awaited_with({"Time_Feed": 20}, ANY)
     assert not coordinator._held
     cloud.async_set_attrs.assert_not_awaited()
 

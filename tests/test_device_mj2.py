@@ -437,6 +437,13 @@ def test_adjust_schedule_refusals() -> None:
         "2D04" "0100000000000000000000" "0217320000000000000000" "0317330000000000000000" "0417340000000000000000"
     )
     refused(act, "adjust_schedule", lamp(auto=late), stretch=7)
+    # Light from 16:00 to 02:00: the first and the last point move, so the light would get longer and not shorter
+    overnight = auto(
+        "2D04" "0102000000000000000000" "0210000000000000000000" "0312000514320000005F64" "0417000514320000005F64"
+    )
+    for change in (-60, 60):
+        with pytest.raises(ServiceValidationError, match="the opposite"):
+            act("adjust_schedule", lamp(auto=overnight), stretch=change)
     one = auto("0C01" "0108000102030005000708")
     refused(act, "adjust_schedule", lamp(auto=one), stretch=10)
     same = auto("1702" "0108000102030005000708" "0208000102030005000709")

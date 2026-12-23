@@ -1,6 +1,6 @@
 """Regressions from XF350CE hardware validation."""
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -113,7 +113,7 @@ async def test_feeding_and_resume_buttons(
             mock_maxspect_client.async_set_mode.assert_awaited_with(mode)
             mock_gizwits_cloud.async_set_mode.assert_not_awaited()
         else:
-            mock_gizwits_cloud.async_set_mode.assert_awaited_with(mode, did="test-did-001")
+            mock_gizwits_cloud.async_set_mode.assert_awaited_with(mode, did="test-did-001", check=ANY)
 
 
 async def test_local_control_uses_cloud_only_on_failure(
@@ -130,7 +130,7 @@ async def test_local_control_uses_cloud_only_on_failure(
     mock_gizwits_cloud.async_set_mode.assert_not_awaited()
     mock_maxspect_client.async_set_mode.side_effect = MaxspectConnectionError("timeout")
     await coordinator.async_set_mode(4)
-    mock_gizwits_cloud.async_set_mode.assert_awaited_with(4, did="test-did-001")
+    mock_gizwits_cloud.async_set_mode.assert_awaited_with(4, did="test-did-001", check=ANY)
 
 
 async def test_internal_program_data_has_no_redundant_raw_entity(

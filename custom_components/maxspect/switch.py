@@ -151,7 +151,7 @@ class DescribedSwitch(DescribedEntity, SwitchEntity):
         await self._async_write(True)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self._async_write(False)
+        await self._async_turn_off(False)
 
 
 # ---------------------------------------------------------------------------

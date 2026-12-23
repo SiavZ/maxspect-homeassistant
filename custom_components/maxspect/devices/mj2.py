@@ -15,7 +15,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
 
 from .base import Action, Attrs, Button, Changes, Described, Number, Product, Select, Sensor, Switch, refuse
-from .lights import POINTS_SCHEMA, Points, level_at, parse_points, show_points
+from .lights import POINTS_SCHEMA, Points, check_stretch, level_at, parse_points, show_points
 
 MANUAL, AUTO, OFF, PHOTO = 0, 1, 2, 3
 MODES = ("manual", "auto", "shutDown", "photograph", "clouds", "night", "boot", "bk1", "bk2", "bk3")
@@ -389,7 +389,8 @@ def _adjust_schedule(attrs: Attrs, data: dict[str, Any]) -> Changes:
     elif "move" in data:
         points = [((minute + data["move"]) % _DAY, levels) for minute, levels in points]
     else:
-        points = _stretch(points, data["stretch"])
+        before, points = points, _stretch(points, data["stretch"])
+        check_stretch(before, points, data["stretch"])
     if len({minute for minute, _ in points}) != len(points):
         refuse("Two time points would have the same time. Set a new schedule instead.")
     return {"auto": _auto(sorted(points))}

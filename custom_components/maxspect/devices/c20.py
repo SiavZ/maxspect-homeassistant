@@ -188,6 +188,12 @@ def _read_lamp_mode(attrs: Attrs) -> str | None:
     return None if mode is None else {0: "Custom", 1: "Nature"}.get(mode, "Enhance")
 
 
+def _read_light_total(attrs: Attrs) -> int | None:
+    """The app adds the three colors up, to 300 % at most (CustomLightActivity.java:242)."""
+    raw = attrs.get("Auto_Lamp")
+    return sum(raw[1:]) if raw is not None and max(raw[1:]) <= 100 else None
+
+
 def _color(key: str, name: str, index: int) -> Number:
     def read(attrs: Attrs) -> int | None:
         raw = attrs.get("Auto_Lamp")
@@ -332,6 +338,12 @@ ENTITIES = (
         name="Light on",
         device_class=BinarySensorDeviceClass.LIGHT,
         read=_read_light_on,
+    ),
+    Sensor(
+        key="light_total",
+        name="Light total",
+        native_unit_of_measurement=PERCENTAGE,
+        read=_read_light_total,
     ),
     Select(
         key="lighting_mode",

@@ -1,6 +1,6 @@
 """LAN-first defaults, model parity, and real fallback routing."""
 
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 import pytest
 from homeassistant.helpers.update_coordinator import UpdateFailed
@@ -64,7 +64,7 @@ async def test_failed_lan_write_uses_cloud_fallback(
     await setup_integration(hass, gyre_config_entry)
     mock_maxspect_client.async_set_mode.side_effect = MaxspectConnectionError("no confirmation")
     await gyre_config_entry.runtime_data.async_set_mode(MODE_FEED)
-    mock_gizwits_cloud.async_set_mode.assert_awaited_once_with(MODE_FEED, did="test-did-001")
+    mock_gizwits_cloud.async_set_mode.assert_awaited_once_with(MODE_FEED, did="test-did-001", check=ANY)
 
 
 async def test_failed_reads_on_both_channels_surface_error(

@@ -211,6 +211,7 @@ class MaxspectConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             devices = await self._async_list_devices(user_input, errors)
             pump = CONF_HOST in self._lan_data
+            pumps = sum(dev["product_key"] in GYRE_PRODUCT_KEYS for dev in devices)
             configured = {entry.data.get(CONF_CLOUD_DID) for entry in self._async_current_entries()}
             new = [
                 dev for dev in devices
@@ -224,7 +225,8 @@ class MaxspectConfigFlow(ConfigFlow, domain=DOMAIN):
             if not errors:
                 self._account = user_input
                 self._devices = {dev["did"]: dev for dev in devices}
-                if len(devices) == 1:
+                # With several pumps the user must say which one has this address, also if the others are set up.
+                if len(devices) == 1 and not (pump and pumps > 1):
                     return await self._async_create_gizwits_entry(devices[0])
                 return await self.async_step_device()
 
@@ -282,6 +284,8 @@ class MaxspectConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     async def _async_create_gizwits_entry(self, device: dict[str, Any]) -> ConfigFlowResult:
+        # Another form may have added it since the list was made.
+        self._async_abort_entries_match({CONF_CLOUD_DID: device["did"]})
         host = self._lan_data.get(CONF_HOST)
         # Use host:port as stable unique_id to avoid collisions from user-editable device names
         unique_id = (

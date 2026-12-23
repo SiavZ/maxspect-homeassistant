@@ -23,7 +23,7 @@ import logging
 import struct
 import time
 from datetime import datetime, timedelta
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field
 from typing import Any
@@ -102,6 +102,25 @@ def protection(mode: int | None, values: Mapping[str, Any]) -> str | None:
         return "The pump is off. Turn it on first."
     if mode == MODE_FEED and values != {"Mode": MODE_EXIT_FEED}:
         return "The pump is paused for feeding. Resume the pumps first."
+    return None
+
+
+def changed_elsewhere(
+    values: Mapping[str, Any], reported: Mapping[str, Any], known: Iterable[Mapping[str, Any]]
+) -> str | None:
+    """Why `values` must not be sent after this report, or None.
+
+    An edit also carries values that nobody edited, for example those of the other pump. A report that is
+    neither what the edit was made from (`known`) nor what it sends is a newer change, which it would undo.
+    """
+    names = [
+        name for name, value in values.items()
+        if name in reported and name not in ("Mode", *_NOT_CONFIRMED)
+        and (seen := [one[name] for one in known if name in one])
+        and not any(_report_confirms(name, one, reported[name]) for one in (value, *seen))
+    ]
+    if names:
+        return f"{', '.join(names)} was changed somewhere else at the same time. Nothing more was sent."
     return None
 
 
@@ -266,7 +285,7 @@ def _mode_from_report(attrs: Mapping[str, Any]) -> int | None:
         except ValueError:
             _LOGGER.warning("Invalid Bak24 hex in mode report")
             return None
-        if data and data[0] in MODE_NAMES:
+        if len(data) >= 17 and data[0] in MODE_NAMES:
             return data[0]
     return None
 
@@ -753,34 +772,37 @@ class MaxspectClient:
         """Write the mode, then wait until the pump reports it."""
         await self.async_write_attrs({"Mode": mode})
 
-    async def async_write_attrs(self, values: dict[str, int | bytes]) -> None:
+    async def async_write_attrs(
+        self, values: dict[str, int | bytes], known: Iterable[Mapping[str, Any]] = ()
+    ) -> None:
         """Write all values in one frame, then wait until the pump reports them.
 
-        Factory_Settings and Time only have to be sent. Raises ValueError for a value the pump
-        must never get, MaxspectConnectionError when it may be sent another way, and
-        MaxspectWriteStopped when it must not.
+        `known` is what `values` was made from, see changed_elsewhere(). Factory_Settings and Time only
+        have to be sent. Raises ValueError for a value the pump must never get, MaxspectConnectionError
+        when it may be sent another way, and MaxspectWriteStopped when it must not.
         """
         payload = _write_payload(values)
         with self.power_off() if values == _POWER_OFF else nullcontext():
             async with self._mode_lock:
                 try:
-                    await self._async_write_attrs(values, payload)
+                    await self._async_write_attrs(values, payload, known)
                 except OSError as err:
                     raise MaxspectConnectionError(f"Connection to the pump was lost: {err}") from err
                 finally:
                     self._unconfirmed = {}
 
-    async def _async_write_attrs(self, values: dict[str, int | bytes], payload: bytes) -> None:
+    async def _async_write_attrs(
+        self, values: dict[str, int | bytes], payload: bytes, known: Iterable[Mapping[str, Any]]
+    ) -> None:
         # Also from a connection that was lost: `values` was built from that.
-        before = dict(self._reported)
+        known = [*known, dict(self._reported)]
         if not self.connected:
             await self.async_connect()
         await self._async_check(values)
         confirmable = {name: value for name, value in values.items() if name not in _NOT_CONFIRMED}
         self._unconfirmed = dict(confirmable)
-        if set(confirmable) != {"Mode"}:
-            self._check_unchanged(before)
-        before.update(self._reported)
+        self._check_unchanged(values, known)
+        known.append(dict(self._reported))
         self.expect_models(values)
         try:
             await self._async_send(CMD_DATA_SEND, payload)
@@ -791,33 +813,27 @@ class MaxspectClient:
                 "The connection to the pump was lost while sending. Check the pump before you try again."
             ) from err
         _LOGGER.debug("Sent %s to %s", ", ".join(values), self._host)
-        if await self._async_confirmed(before):
+        if await self._async_confirmed(values, known):
             return
 
         await self._async_check(values)
         # The first form is known to work for the mode. The app sends everything as command 0x0093
         # with a serial number.
         if set(self._unconfirmed) != {"Mode"}:
-            self._check_unchanged(before)
+            self._check_unchanged(values, known)
             self._write_serial += 1
             serial = struct.pack(">I", self._write_serial)
             await self._async_send(0x0093, serial + _write_payload(confirmable))
-            if await self._async_confirmed(before):
+            if await self._async_confirmed(values, known):
                 return
-            self._check_unchanged(before)  # the caller may send it again through the cloud
+            self._check_unchanged(values, known)  # the caller may send it again through the cloud
         raise MaxspectConnectionError(
             f"The pump did not confirm the change of {', '.join(self._unconfirmed)}."
         )
 
-    def _check_unchanged(self, before: Mapping[str, Any]) -> None:
-        changed = [
-            name for name in self._unconfirmed
-            if name in before and self._reported.get(name, before[name]) != before[name]
-        ]
-        if changed:
-            raise MaxspectWriteStopped(
-                f"{', '.join(changed)} was changed somewhere else at the same time. Nothing more was sent."
-            )
+    def _check_unchanged(self, values: Mapping[str, Any], known: Iterable[Mapping[str, Any]]) -> None:
+        if text := changed_elsewhere(values, self._reported, known):
+            raise MaxspectWriteStopped(text)
 
     async def _async_check(self, values: Mapping[str, Any]) -> None:
         """Directly before a frame: look at the mode the pump reported on this very connection."""
@@ -837,7 +853,7 @@ class MaxspectClient:
         self._writer.write(_build_frame(command, payload=payload))
         await self._writer.drain()
 
-    async def _async_confirmed(self, before: Mapping[str, Any]) -> bool:
+    async def _async_confirmed(self, values: Mapping[str, Any], known: Iterable[Mapping[str, Any]]) -> bool:
         """Wait for the reports of a write; ask for a full status if they do not come."""
         sent_at = time.monotonic()
         for attempt, wait in enumerate(_CONFIRM_WAITS):
@@ -851,8 +867,7 @@ class MaxspectClient:
             if self.turning_off and self._unconfirmed != _POWER_OFF:
                 raise MaxspectWriteStopped("The pump is being turned off.")
             if not self.connected:
-                if set(self._unconfirmed) != {"Mode"}:
-                    self._check_unchanged(before)
+                self._check_unchanged(values, known)
                 raise MaxspectConnectionError(
                     "Connection to the pump was lost before it confirmed the change."
                 )

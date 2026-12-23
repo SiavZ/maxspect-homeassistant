@@ -364,6 +364,26 @@ async def test_program_changed_while_disconnected_is_not_overwritten(connect):
     assert len(pump.writes) == 1
 
 
+async def test_nothing_is_undone_that_was_not_edited(connect):
+    """What the write was made from came from the cloud. The new connection reports a change of the other pump."""
+    pump = FakePump(accept=())
+    client = await connect(pump)
+    await client.async_disconnect()
+    pump.reports = ({"Manual": MANUAL}, {"Mode": 1})
+    known = [{"Manual": MANUAL[:5] + b"\6" + MANUAL[6:]}]
+    with pytest.raises(MaxspectWriteStopped, match="Manual was changed somewhere else"):
+        await client.async_write_attrs({"Manual": MANUAL[:3] + b"\5" + known[0]["Manual"][4:]}, known)
+    assert pump.writes == []
+    # Model B is confirmed first and then changed on the phone. The repeat would carry it too.
+    pump.on_write = lambda pump: [
+        pump.queue_push(_build_frame(CMD_DATA_RECV, bytes.fromhex("14000000200000") + bytes([model])))
+        for model in (0, 1)
+    ]
+    with pytest.raises(MaxspectWriteStopped, match="Model_B was changed somewhere else"):
+        await client.async_write_attrs({"Model_A": 1, "Model_B": 0}, [{"Model_A": 0, "Model_B": 0}])
+    assert len(pump.writes) == 1
+
+
 async def test_write_does_not_undo_a_newer_change(connect):
     pump = FakePump(
         accept=(), reports=({"Mode": 1}, {"Time_Feed": 10}),

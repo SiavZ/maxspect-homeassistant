@@ -7,7 +7,7 @@ import pytest
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from custom_components.maxspect.api import MaxspectClient, READ_CONFIG_DPS
-from custom_components.maxspect.const import MODE_EXIT_FEED, MODE_OFF, MODE_ON
+from custom_components.maxspect.const import MODE_EXIT_FEED, MODE_FEED, MODE_OFF, MODE_ON
 from custom_components.maxspect.coordinator import MaxspectCoordinator
 
 from .conftest import setup_integration
@@ -64,9 +64,9 @@ async def test_previous_cloud_cooldown_cannot_revert_confirmed_local_resume(
     )
     await setup_integration(hass, entry)
     coordinator = entry.runtime_data
-    coordinator._pending_mode = MODE_OFF
+    coordinator._pending_mode = MODE_FEED
     coordinator._write_lock_until = time.monotonic() + 8
-    coordinator.client.state.mode = MODE_OFF
+    coordinator.client.state.mode = MODE_FEED
 
     async def confirm(mode):
         coordinator.client.state.mode = 1

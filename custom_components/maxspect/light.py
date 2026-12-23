@@ -65,4 +65,4 @@ class DescribedLight(DescribedEntity, LightEntity):
         await self._async_write({"on": True, **given})
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self._async_write({"on": False})
+        await self._async_turn_off({"on": False})

@@ -298,6 +298,7 @@ def test_feeding_ends(at) -> None:
     assert start == {"Mode_Run": 3}
     assert end == {
         "_feeding_until": datetime(2026, 12, 22, 12, 15, tzinfo=UTC).timestamp(), "_feeding_seen": False,
+        "_feeding_missed": False,
         "_countdown_before": "00000500",
     }
     assert json.loads(json.dumps(end)) == end
@@ -336,6 +337,10 @@ def test_end_of_feeding_is_forgotten_after_it_passed(at) -> None:
     feeding = NORMAL | end | start
     # Not before: the cloud can still report the mode from before our own write
     assert all("_feeding_until" not in (poll(feeding | {"Mode_Run": mode}) or {}) for mode in (None, 0, 1, 2))
+    # At the second report in a row the tank did not take the start.
+    missed = poll(feeding | {"Mode_Run": 0})
+    assert missed == {"_feeding_missed": True}
+    assert poll(feeding | missed | {"Mode_Run": 0}) == {"_feeding_until": 0}
     # Ended early at the tank: a feeding that is started there next has its own length.
     for mode in (0, 1, 2):
         assert poll(feeding | {"Mode_Run": mode, "_feeding_seen": True}) == {"_feeding_until": 0}

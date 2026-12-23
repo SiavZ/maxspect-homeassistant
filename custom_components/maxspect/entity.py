@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from homeassistant.core import callback
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo, CONNECTION_NETWORK_MAC, format_mac
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -90,6 +91,14 @@ class DescribedEntity(MaxspectEntity):
             return self.entity_description.write(attrs, value)
 
         await self.coordinator.async_write(build)
+
+    async def _async_turn_off(self, value: Any) -> None:
+        """For switches and lights. What is off already is no error in a mode that forbids changes."""
+        try:
+            await self._async_write(value)
+        except ServiceValidationError:
+            if self.is_on is not False:
+                raise
 
 
 def described_entities(

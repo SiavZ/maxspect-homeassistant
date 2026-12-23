@@ -497,6 +497,11 @@ def test_adjust_schedule_refused() -> None:
     for auto in (None, bytes(266), schedule((24, 5, 0))):
         refused(act, "adjust_schedule", lamp(auto=auto), brightness=5)
     refused(act, "adjust_schedule", lamp(auto=schedule((6, 0, 0))), stretch=60)
+    # Light from 16:00 to 02:00: the first and the last point move, so the light would get longer and not shorter
+    overnight = schedule((2, 0, 0), (16, 0, 0), (18, 0, 80), (23, 0, 80))
+    for change in (-60, 60):
+        with pytest.raises(ServiceValidationError, match="the opposite"):
+            act("adjust_schedule", lamp(auto=overnight), stretch=change)
     late = schedule((0, 0, 0), (8, 0, 80), (16, 0, 80), (24, 0, 0))
     assert act("adjust_schedule", lamp(auto=late), brightness=5) == {
         "auto": schedule((0, 0, 0), (8, 0, 85), (16, 0, 85))

@@ -290,6 +290,8 @@ def test_pump_in_the_night_period(monkeypatch, start, end, now, inside) -> None:
         ("light_blue", {}, 10),
         ("light_red", {}, 30),
         ("light_red", {"Auto_Lamp": b"\x00\x00\x00\xff"}, None),
+        ("light_total", {}, 60),
+        ("light_total", {"Auto_Lamp": b"\x00\x00\x00\xff"}, None),
         ("light_on_time", {}, time(10, 0)),
         ("light_off_time", {}, time(20, 0)),
         ("night_mode_start", {}, time(22, 0)),

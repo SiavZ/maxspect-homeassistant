@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_right
+from itertools import pairwise
 
 import voluptuous as vol
 
@@ -62,6 +63,26 @@ def show_points(points: Points) -> list[dict]:
         {"time": f"{minute // 60:02d}:{minute % 60:02d}", "values": list(values)}
         for minute, values in points
     ]
+
+
+def _night(points: Points) -> int:
+    """Minutes of the longest time without light, also over midnight."""
+    points = sorted(points)
+    two_days = points + [(minute + _DAY, levels) for minute, levels in points]
+    longest = night = 0
+    for (start, old), (end, new) in pairwise(two_days):
+        night = 0 if any(old + new) else night + end - start
+        longest = max(longest, night)
+    return min(longest, _DAY)
+
+
+def check_stretch(before: Points, after: Points, change: int) -> None:
+    """The app stretches from the first to the last point: light over midnight gets longer from a shorter day."""
+    if (_night(after) - _night(before)) * change > 0:
+        refuse(
+            "With this schedule the change would do the opposite, for example because it has light at midnight. "
+            "Set a new schedule instead."
+        )
 
 
 def level_at(points: Points, minute: int) -> list[int] | None:

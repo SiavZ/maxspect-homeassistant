@@ -515,6 +515,18 @@ class TestCloudFlow:
         assert result["result"].unique_id == f"192.168.1.100:{DEFAULT_PORT}"
         assert result["data"][CONF_CLOUD_DID] == GYRE_DEVICE["did"]
         assert result["data"][CONF_CLOUD_MAC] == GYRE_DEVICE["mac"]
+        # The other one is not simply taken: the address can be that of the pump that is set up already.
+        result = await _submit_account(hass, DEVICE_PROTOCOL_GIZWITS)
+        assert result["step_id"] == "device"
+        labels = next(iter(result["data_schema"].schema.values())).container
+        assert set(labels) == {second["did"]}
+
+    async def test_device_added_by_another_form(self, hass: HomeAssistant, mock_gizwits_cloud) -> None:
+        mock_gizwits_cloud.async_list_devices.return_value = [LAMP, E8_LAMP]
+        result = await _submit_account(hass)
+        MockConfigEntry(domain=DOMAIN, unique_id="x", data={CONF_CLOUD_DID: LAMP["did"]}).add_to_hass(hass)
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_CLOUD_DID: LAMP["did"]})
+        assert (result["type"], result["reason"]) == (FlowResultType.ABORT, "already_configured")
 
 
 # ---------------------------------------------------------------------------

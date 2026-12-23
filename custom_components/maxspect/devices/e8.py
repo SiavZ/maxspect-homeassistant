@@ -18,7 +18,7 @@ from homeassistant.util import dt as dt_util
 from .base import (
     Action, Attrs, Button, Changes, Light, Number, Product, Select, Sensor, Switch, Time, refuse,
 )
-from .lights import MAX_POINTS, POINTS_SCHEMA, Points, level_at, parse_points, show_points
+from .lights import MAX_POINTS, POINTS_SCHEMA, Points, check_stretch, level_at, parse_points, show_points
 
 MANUAL, AUTO, OFF, PHOTO = range(4)
 MODES = ("Manual", "Auto", "Off", "Photo mode")
@@ -403,7 +403,8 @@ def _adjust_schedule(attrs: Attrs, data: dict[str, Any]) -> Changes:
     elif kind == "move":
         points = sorted(((minute + change) % DAY, levels) for minute, levels in points)
     else:
-        points = _stretch(points, change)
+        before, points = points, _stretch(points, change)
+        check_stretch(before, points, change)
     return {"auto": _encode(points)}
 
 
