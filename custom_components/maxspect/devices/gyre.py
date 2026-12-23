@@ -80,9 +80,6 @@ def _end_feeding(attrs: Attrs) -> Changes | None:
     now = dt_util.utcnow().timestamp()
     if not 0 < attrs.get("_feeding_until", 0) < now + 60 or attrs.get("Mode") != MODE_FEED:
         return None
-    # A countdown that was not used yet is newer than the plan. Each one counts once: it may be the last.
-    if (left := _time_left(attrs)) > 60 and attrs["Countdown_Feed"].hex() != attrs.get("_countdown_before"):
-        return _follow_countdown(attrs, left)
     return {"Mode": MODE_EXIT_FEED, "_feeding_until": 0}
 
 
@@ -91,14 +88,6 @@ def _time_left(attrs: Attrs) -> int:
     hours, minutes, seconds = attrs.get("Countdown_Feed") or bytes(3)
     left = hours * 3600 + minutes * 60 + seconds
     return left if minutes < 60 and seconds < 60 and left <= 7200 else 0
-
-
-def _follow_countdown(attrs: Attrs, left: int) -> dict[str, Any]:
-    return {
-        "_feeding_until": dt_util.utcnow().timestamp() + left + _FEEDING_GRACE,
-        "_feeding_minutes": 0,
-        "_countdown_before": attrs["Countdown_Feed"].hex(),
-    }
 
 
 def _plan_feeding_end(
@@ -113,7 +102,7 @@ def _plan_feeding_end(
 def _remember(attrs: Attrs) -> dict[str, Any]:
     """The feeding started here is over when the pump reports another mode.
 
-    Like the app, the end follows the first countdown the pump reports, until then its feeding duration.
+    Like the app, the end follows the countdown of the pump, until there is one its feeding duration.
     """
     until, now = attrs.get("_feeding_until"), dt_util.utcnow().timestamp()
     if not until:
@@ -122,15 +111,16 @@ def _remember(attrs: Attrs) -> dict[str, Any]:
     starting = minutes and now < until - _FEEDING_GRACE - minutes * 60 + _FEEDING_START
     if attrs.get("Mode", MODE_FEED) != MODE_FEED and not starting or now > until + _FEEDING_MISSED:
         return {"_feeding_until": 0}
-    if not minutes:
-        return {}
     if left := _time_left(attrs):
         countdown, before = attrs["Countdown_Feed"].hex(), attrs.get("_countdown_before")
         if not before:
             return {"_countdown_before": countdown}  # can be left over from an earlier feeding
+        # Only a changed one: how old the same one is by now is not known.
         if countdown != before:
-            return _follow_countdown(attrs, left)
-    if (reported := attrs.get("Time_Feed", minutes)) != minutes:
+            return {
+                "_feeding_until": now + left + _FEEDING_GRACE, "_feeding_minutes": 0, "_countdown_before": countdown,
+            }
+    if minutes and (reported := attrs.get("Time_Feed", minutes)) != minutes:
         return {"_feeding_until": until + (reported - minutes) * 60, "_feeding_minutes": reported}
     return {}
 

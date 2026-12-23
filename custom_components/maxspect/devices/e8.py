@@ -9,6 +9,7 @@ from typing import Any
 import voluptuous as vol
 
 from homeassistant.components.button import ButtonDeviceClass
+from homeassistant.components.light import EFFECT_OFF
 from homeassistant.components.number import NumberMode
 from homeassistant.components.sensor import SensorStateClass
 from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTime
@@ -176,8 +177,8 @@ def _show_mood(attrs: Attrs) -> dict[str, Any] | None:
     if raw[0] == 0:
         return {"on": False}
     state: dict[str, Any] = {"on": True}
-    if raw[0] == 2:
-        state["effect"] = MICROPHONE
+    if raw[0] in (2, 4):
+        state["effect"] = MICROPHONE if raw[0] == 2 else EFFECT_OFF
     colour = raw[34:37] if raw[0] == 4 else b""
     if raw[0] == 1:
         state["effect"] = EFFECT_NAMES.get(raw[1])
@@ -493,6 +494,8 @@ def _set_mood(attrs: Attrs, want: dict[str, Any]) -> Changes:
     raw = _known(attrs, "RGB")
     effect, rgb, brightness = (want.get(name) for name in ("effect", "rgb", "brightness"))
     running = raw[0] or attrs.get("_mood", 4)
+    if effect == EFFECT_OFF:
+        effect, running, raw = None, 4, _put(raw, {0: 4})
     if not want["on"]:
         return {"RGB": _put(raw, {0: 0})}
     if effect == MICROPHONE:
@@ -713,7 +716,7 @@ ENTITIES = (
     ),
     _setting("auto_return", "Auto switch", "jump_btn", MANUAL),
     Light(
-        key="mood_light", name="Mood light", rgb=True, effects=(*EFFECTS, MICROPHONE),
+        key="mood_light", name="Mood light", rgb=True, effects=(EFFECT_OFF, *EFFECTS, MICROPHONE),
         exists=_has_mood_light, read=_show_mood, write=_set_mood,
     ),
     _setting("mood_light_auto", "Mood light auto on/off", "RGB_btn", exists=_has_mood_light),

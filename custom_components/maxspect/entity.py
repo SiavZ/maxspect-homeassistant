@@ -38,7 +38,7 @@ class MaxspectEntity(CoordinatorEntity[MaxspectCoordinator]):
         if pk == "cd01d1f3ab2647ea9da51e045cf53d61" and options.get("model_a") == options.get("model_b"):
             model = {0: "Gyre XF330CE", 1: "Gyre XF350CE"}.get(options.get("model_a"), model)
         cloud_name = coordinator.config_entry.data.get(CONF_CLOUD_DEVICE_NAME, "")
-        device_name = f"Maxspect {cloud_name or host or device_id}"
+        device_name = f"Maxspect {cloud_name or host or model}"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, device_id)},
             name=device_name,

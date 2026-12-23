@@ -341,6 +341,10 @@ MOOD = [
     (RGB, {}, {"effect": "Bad Boys", "rgb": (9, 8, 7), "brightness": 9}, bytes.fromhex("01290032640001ffffff") + RGB[10:]),
     (RAINBOW, {}, {"rgb": (9, 8, 7)}, b"\4" + RGB[1:34] + bytes((9, 8, 7))),
     (OFF_BREATH, {"_mood": 1}, {"rgb": (9, 8, 7)}, b"\4" + BREATH[1:34] + bytes((9, 8, 7))),
+    # ColourDiscFragment.java:150-153: the way back from an effect to a colour
+    (BREATH, {}, {"effect": "off", "rgb": (9, 8, 7), "brightness": 255}, b"\4" + BREATH[1:34] + bytes((9, 8, 7))),
+    (BREATH, {}, {"effect": "off"}, b"\4" + BREATH[1:]),
+    (OFF_BREATH, {"_mood": 1}, {"effect": "off", "brightness": 100}, b"\4" + BREATH[1:34] + bytes((100, 0, 0))),
     # MicrophoneFragment.java:175
     (RGB, {}, {"effect": "Microphone"}, b"\2" + RGB[1:]),
     # ColourDiscControlActivity.java:503-574
@@ -381,15 +385,16 @@ def test_effect_codes() -> None:
 
 def test_mood_light_read() -> None:
     read = entity(Light, "mood_light").read
+    assert entity(Light, "mood_light").effects[0] == "off"
     assert read({}) is None
     assert read({"RGB": b"\5" + RGB[1:]}) is None
     assert read({"RGB": bytes(37)}) == {"on": False}
-    assert read({"RGB": RGB}) == {"on": True, "brightness": 254, "rgb": (255, 0, 0)}
+    assert read({"RGB": RGB}) == {"on": True, "effect": "off", "brightness": 254, "rgb": (255, 0, 0)}
     assert read({"RGB": BREATH}) == {"on": True, "effect": "Deep Breath", "brightness": 255, "rgb": (0, 0, 255)}
     assert read({"RGB": RAINBOW}) == {"on": True, "effect": "Breathing Rainbow"}
     assert read({"RGB": b"\1\xff" + RGB[2:]}) == {"on": True, "effect": None}
     assert read({"RGB": b"\2" + RGB[1:]}) == {"on": True, "effect": "Microphone"}
-    assert read({"RGB": RGB[:34] + bytes(3)}) == {"on": True, "brightness": 0, "rgb": (0, 0, 0)}
+    assert read({"RGB": RGB[:34] + bytes(3)}) == {"on": True, "effect": "off", "brightness": 0, "rgb": (0, 0, 0)}
 
 
 @pytest.mark.parametrize(

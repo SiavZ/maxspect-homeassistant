@@ -265,7 +265,9 @@ def _correction(key: str, name: str, attr: str) -> Number:
 def _temperature(key: str, attr: str, *, main: bool) -> Sensor:
     def probe(attrs: Attrs) -> dict[str, Any]:
         """Which probe it is, and what it measures without its correction (TempRectifyActivity.java:273-333)."""
-        if (b_is_main := attrs.get("Switch_Temperature")) is None:
+        changing = {"Switch_Temperature", "Calibration1", "Calibration2"}.intersection(attrs.get("_held", ()))
+        # The temperatures are from before a change that the tank has not reported yet.
+        if changing or (b_is_main := attrs.get("Switch_Temperature")) is None:
             return {}
         letter = "B" if b_is_main is main else "A"
         value, correction = attrs.get(attr), attrs.get("Calibration2" if letter == "B" else "Calibration1")

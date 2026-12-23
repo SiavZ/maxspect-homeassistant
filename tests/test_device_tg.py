@@ -47,7 +47,7 @@ def find(key: str, kind: str | None = None) -> Described:
 
 def poll(attrs: dict) -> dict | None:
     """As after a poll in which the tank reported everything."""
-    return PRODUCT.poll({"_reported": list(attrs), "_held": []} | attrs)
+    return PRODUCT.poll({"_reported": list(attrs), "_held": [], "_online": True} | attrs)
 
 
 def lamp(head: str) -> dict:
@@ -344,6 +344,11 @@ def test_end_of_feeding_is_forgotten_after_it_passed(at) -> None:
     # Ended early at the tank: a feeding that is started there next has its own length.
     for mode in (0, 1, 2):
         assert poll(feeding | {"Mode_Run": mode, "_feeding_seen": True}) == {"_feeding_until": 0}
+    # Also in what the cloud still has from a tank that is offline now, but nothing else counts there.
+    offline = feeding | {"_online": False}
+    assert poll(offline | {"Mode_Run": 0, "_feeding_seen": True}) == {"_feeding_until": 0}
+    assert poll(offline | {"Mode_Run": 0}) is None and poll(offline | {"_feeding_seen": True}) is None
+    assert poll(offline | {"Mode_Run": 0, "_feeding_seen": True, "_held": ["Mode_Run"]}) is None
     at(15 * 60 + 45)
     assert poll(feeding | {"Mode_Run": None}) is None
     for mode in (0, 1, 2):
@@ -383,9 +388,13 @@ async def test_feeding_ends_also_when_a_change_by_hand_does_not_arrive(
         await coordinator.async_write(lambda attrs: run_mode.write(attrs, option))
         await later(10)  # the change still counts here
         assert await later(15) == [{"Countdown_Feed": ASK.hex()} if early else {"Mode_Run": 0}]
-        assert await later(15 * 60) == [{"Mode_Run": 0}]
+        cloud.async_is_online.return_value = False
+        assert await later(15 * 60) == []
+        cloud.async_is_online.return_value = True
+        assert await later(30) == [{"Mode_Run": 0}]
         report["Mode_Run"] = 0
-        await later(30)
+        cloud.async_is_online.return_value = False
+        assert await later(30) == []
         assert coordinator.attrs["_feeding_until"] == 0
         await hass.config_entries.async_unload(entry.entry_id)
 

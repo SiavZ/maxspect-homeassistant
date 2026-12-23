@@ -634,6 +634,13 @@ async def test_no_poll_request_after_a_write_that_waited_behind_the_clock(hass, 
     assert _sent(cloud)[-1] == {"MODE": "manual"}
 
 
+async def test_lamp_without_a_name_is_called_after_its_model(hass, cloud) -> None:
+    entry = _entry()
+    entry = MockConfigEntry(domain=DOMAIN, data={**entry.data, "cloud_device_name": ""}, unique_id=DID)
+    await setup_integration(hass, entry)
+    assert _device(hass, entry.runtime_data).name == "Maxspect LED E8"
+
+
 async def test_newer_report_ends_the_hold(hass, cloud) -> None:
     """One value holds several settings: what somebody else changed in it counts, also just after a write."""
     coordinator = await _setup(hass)
@@ -651,15 +658,18 @@ async def test_newer_report_ends_the_hold(hass, cloud) -> None:
     assert coordinator.attrs["channel_1"] == 70
 
 
-@pytest.mark.parametrize(("code", "stored"), [(9042, None), (None, 7)])
-async def test_refused_step_leaves_nothing_behind(hass, cloud, code, stored) -> None:
+@pytest.mark.parametrize(
+    ("kind", "code", "stored"),
+    [(GizwitsCloudError, 9042, None), (GizwitsCloudAuthError, None, None), (GizwitsCloudError, None, 7)],
+)
+async def test_refused_step_leaves_nothing_behind(hass, cloud, reauth, kind, code, stored) -> None:
     """What was stored for it before stays only when it can have arrived all the same."""
     coordinator = await _setup(hass)
     await coordinator.async_write(lambda a: {"_days": 14})
-    cloud.async_set_attrs.side_effect = error = GizwitsCloudError("no")
+    cloud.async_set_attrs.side_effect = error = kind("no")
     error.code = code
     with pytest.raises(GizwitsCloudError):
-        await coordinator.async_write(lambda a: [{"_until": 7, "_days": 3}, {"MODE": 1}])
+        await coordinator.async_write(lambda a: [{"_until": 7}, {"_days": 3}, {"MODE": 1}])
     assert coordinator.attrs.get("_until") == coordinator._memory.get("_until") == stored
     assert coordinator.attrs["_days"] == (3 if stored else 14)
 

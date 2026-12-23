@@ -439,6 +439,7 @@ class MaxspectClient:
 
         self._connected = True
         self._reported = {}
+        self.received_attribute_names = set()
         self._last_traffic = 0.0
         self._last_full_read = 0.0
         self._status_event.clear()

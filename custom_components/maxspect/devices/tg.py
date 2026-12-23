@@ -119,6 +119,10 @@ def _poll(attrs: Attrs) -> dict[str, Any] | None:
     mode = attrs.get("Mode_Run")
     # Only the tank's own report counts: a mode sent from here may never have arrived.
     told = mode is not None and "Mode_Run" in attrs["_reported"] and "Mode_Run" not in attrs["_held"]
+    if not attrs["_online"]:
+        # Only the end of a feeding that was seen is certain in an old report.
+        over = told and mode != _FEEDING and attrs.get("_feeding_seen") and attrs.get("_feeding_until")
+        return {"_feeding_until": 0} if over else None
     if told and attrs.get("_feeding_until"):
         over, seen = _feeding_is_over(attrs), attrs.get("_feeding_seen")
         if mode != _FEEDING:

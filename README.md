@@ -345,7 +345,7 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
   waits up to 10 seconds for it before it sends anything but power on or off.
 - **Changed the pump in the app while Home Assistant was not connected to it?**
   Press *Refresh schedule and settings* before you change its flow here.
-- **The clock of the Gyre.** The app sets it each time you open the pump there.
+- **The clock of the Gyre.** The app can set it when you open the pump there.
   Home Assistant sets it only with *Sync pump clock* and `set_gyre_schedule`.
   If you run a schedule without the app, press that button after a change to or
   from summer time, or let an automation press it once a day.
@@ -372,7 +372,9 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
 ### First test on a real device
 
 1. Press the clock button (*Sync clock*, *Sync time* or *Sync pump clock*).
-2. Open the app and check that the clock is right and no schedule changed.
+2. Open the app and check that the clock is right and no schedule changed. For
+   the Gyre this does not prove that the button works, because the app can set
+   the clock itself.
 3. Change one harmless value, such as the feeding duration or the moonlight
    brightness, and check it in the app.
 4. Then try the rest while you can see the tank. Do not start with the factory

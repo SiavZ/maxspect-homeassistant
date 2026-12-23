@@ -350,6 +350,9 @@ def test_which_probe_a_temperature_is_from(b_is_main, main, secondary) -> None:
     del attrs["Calibration1"], attrs["Calibration2"]
     assert ENTITIES["temperature_1"].extra(attrs) == {**main, "uncorrected": None}
     assert ENTITIES["temperature_1"].extra({"Temperature1": 25.5}) == {}
+    # The tank has not reported a change yet: its temperatures are from before it
+    for name in ("Switch_Temperature", "Calibration1", "Calibration2"):
+        assert ENTITIES["temperature_1"].extra(attrs | {"_held": [name]}) == {}
 
 
 def test_hidden_only_while_the_parent_is_off() -> None:

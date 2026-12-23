@@ -30,6 +30,7 @@ from .api import (
     MaxspectWriteStopped,
     _mode_from_report,
     _mode_matches_request,
+    _report_confirms,
     changed_elsewhere,
     protection,
 )
@@ -81,11 +82,6 @@ _NO_PRODUCT = Product(
 )
 
 
-def _is_news(reported: Any, sent: Any, older: Collection[Any]) -> bool:
-    """Whether a report counts after a write: it has the sent value, or one that is not from before."""
-    return reported == sent or reported is not None and bool(older) and reported not in older
-
-
 class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
     """Coordinator to manage fetching Maxspect device data."""
 
@@ -115,6 +111,8 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         self._pushed_at: dict[str, float] = {}
         # When a value was last sent to the pump through the cloud (monotonic).
         self._sent_at: dict[str, float] = {}
+        # The mode of the pump that the pump or a poll of the cloud told last, and when.
+        self._told_mode: tuple[float, int | None] = (-1, None)
         self._mode_read: asyncio.Task[dict[str, Any]] | None = None
         self._cancel_follow_up: CALLBACK_TYPE | None = None
         self._shown_info: dict[str, str] = {}
@@ -176,8 +174,10 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
 
     def _on_device_push(self) -> None:
         report = self.client.last_report_attrs
-        self._remember_settings(report)
         self._end_holds(report)
+        # A value that is still held is a late report from before the write.
+        names = report.keys() - self._held.keys()
+        self._remember_settings({name: report[name] for name in names})
         reported_mode = _mode_from_report(report)
         if (
             self._local_pending_mode is not None and reported_mode is not None
@@ -185,7 +185,6 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         ):
             self._pending_mode = self.client.state.mode
             self._write_lock_until = 0.0
-        names = set(report)
         if reported_mode is not None:
             names.add("Mode")
         if time.monotonic() < self._write_lock_until:
@@ -209,6 +208,8 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                 names.discard("Mode")
         self._unreported -= names & report.keys()
         self._pushed_at.update(dict.fromkeys(names, time.monotonic()))
+        if "Mode" in names:
+            self._told_mode = (time.monotonic(), self.client.reported_mode)
         self.async_set_updated_data(self.client.state)
 
     def _mode_counts(self, reported: int, sent: int) -> bool:
@@ -344,9 +345,17 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         self._held = {
             name: (value, until, older) for name, (value, until, older) in self._held.items()
             if until > now and not (
-                name in reported and _is_news(decode_value(self.product, name, reported[name]), value, older)
+                name in reported and self._is_news(name, decode_value(self.product, name, reported[name]), value, older)
             )
         }
+
+    def _is_news(self, name: str, reported: Any, sent: Any, older: Collection[Any]) -> bool:
+        """Whether a report counts after a write: it has the sent value, or one that is not from before."""
+        def same(value: Any) -> bool:
+            # The pump can write the same program in another form.
+            return _report_confirms(name, value, reported) if self.device_type == DEVICE_TYPE_GYRE else value == reported
+
+        return same(sent) or reported is not None and bool(older) and not any(map(same, older))
 
     async def async_write(self, build: Callable[[Attrs], Changes | None]) -> None:
         """Send what `build` makes of the newest known values, one write at a time."""
@@ -452,7 +461,8 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                     raise  # only power on does not need to know
 
         def mode_now() -> int | None:
-            return self.client.reported_mode if self._pushed_at.get("Mode", -1) >= started else status.get("Mode")
+            when, told_mode = self._told_mode
+            return told_mode if when >= started else status.get("Mode")
 
         def check() -> None:
             """Directly before each request: somebody may have changed something during the one before."""
@@ -465,7 +475,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             self._stop_if_turning_off()
             if self._shutdown_requested:
                 raise HomeAssistantError("The integration was just reloaded. Try again.")
-            reported = decode(self.product, self.client.state.generic_attrs)
+            reported = decode(self.product, self._raw_attrs())
             if text := (
                 protection(mode_now(), changes)
                 or changed_elsewhere(changes, status, known) or changed_elsewhere(changes, reported, known)
@@ -492,9 +502,10 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         during = {name: state.generic_attrs.get(name) for name in changes if self._pushed_at.get(name, -1) >= started}
         self._hold(wire, known)
         self._end_holds(during)
-        told = during.keys() - self._held.keys()
-        if "Mode" in told and not self._mode_counts(self.client.reported_mode, mode):
-            told.remove("Mode")
+        told = during.keys() - self._held.keys() - {"Mode"}
+        when, told_mode = self._told_mode
+        if mode is not None and when >= started and self._mode_counts(told_mode, mode):
+            told.add("Mode")
         self._unreported.update(changes.keys() - told)
         if "Mode" in told:
             self._write_lock_until = 0.0
@@ -514,8 +525,11 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             return {"Mode": self._pump_mode}  # just sent from here, nobody else shows it yet
 
         # After a failed LAN write the connection may be dead without a sign of it.
-        alive = not lan_failed or self._pushed_at.get("Mode", -1) >= started
-        if (mode := self.client.reported_mode if lan_failed else self.client.live_mode) is not None and alive:
+        if not lan_failed and (mode := self.client.live_mode) is not None:
+            return {"Mode": mode}
+        # Just after an off or a feeding the cloud can still show the mode from before it.
+        when, mode = self._told_mode
+        if mode in (MODE_FEED, MODE_OFF) and when >= started - _WRITE_COOLDOWN:
             return {"Mode": mode}
         # A task of its own, because a power off must not wait for the answer.
         self._mode_read = read = self.hass.async_create_task(self._async_cloud_attrs())
@@ -636,13 +650,13 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         )
         self._rebuild_attrs()
 
-        if not self.online:
-            return
         try:
-            await self._async_sync_clock()
+            if self.online:
+                await self._async_sync_clock()
             # After a write that ended since the read, also one whose answer got lost, the next poll decides.
             await self._async_request(
-                lambda attrs: self.product.poll({**attrs, "_reported": reported}) if self._writes == writes else None
+                lambda attrs: self.product.poll({**attrs, "_reported": reported, "_online": self.online})
+                if self._writes == writes else None
             )
         except (GizwitsCloudError, HomeAssistantError) as err:
             _LOGGER.warning("Request to the device failed: %s", err)
@@ -704,9 +718,11 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             return
 
         state = self.client.state
-        # Newer: what the pump itself said during the request, and what was sent to it since shortly before.
-        newer = {name for name, when in self._pushed_at.items() if when >= started}
-        newer |= {name for name, when in self._sent_at.items() if when >= started - _WRITE_COOLDOWN}
+        # Newer: what the pump itself said, or what was sent to it, since shortly before the request.
+        newer = {
+            name for times in (self._pushed_at, self._sent_at) for name, when in times.items()
+            if when >= started - _WRITE_COOLDOWN
+        }
         if "Mode" in newer:
             newer.add("Bak24")
         attrs = self.client.apply_attributes({
@@ -715,9 +731,11 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             and (fallback or key in self._unreported or key not in self.client.received_attribute_names)
         })
         self._unreported -= attrs.keys()
+        if (mode := _mode_from_report(attrs)) is not None:
+            self._told_mode = (time.monotonic(), mode)
         self._remember_settings(attrs, fresh=False)
         self._end_holds(attrs)
-        if fallback and "Mode" not in newer and _mode_from_report(attrs) is None:
+        if fallback and "Mode" not in newer and mode is None:
             raise GizwitsCloudError("Cloud fallback did not return a valid operating mode")
         _LOGGER.debug("Seeded Gyre state from cloud: mode=%d is_on=%s", state.mode, state.is_on)
         self.async_set_updated_data(state)
