@@ -266,6 +266,51 @@ async def test_power_off_does_not_wait_for_a_slow_cloud_read(coordinator, lan):
     coordinator.cloud.async_set_mode.assert_awaited_once_with(3, did="test-did-001")
 
 
+async def test_no_cloud_read_starts_once_the_pump_is_being_turned_off(coordinator, lan):
+    """The power off came while the other write still waited for the LAN."""
+    async def write(values):
+        if values != {"Mode": 3}:
+            coordinator.client._power_offs += 1
+        raise DOWN
+
+    lan.side_effect = write
+    with pytest.raises(HomeAssistantError, match="being turned off"):
+        await press(coordinator, "run_mode", "Water movement")
+    coordinator.client._power_offs = 0
+    coordinator.cloud.async_get_device_status.assert_not_awaited()
+
+
+@pytest.mark.parametrize("turned_off", ["here", "elsewhere"])
+async def test_off_during_the_login_stops_the_write(hass, coordinator, lan, turned_off):
+    async def login():
+        if turned_off == "here":
+            coordinator.client._power_offs += 1
+        else:
+            coordinator.client._process_push(MODE_1[:-1] + b"\3")
+
+    coordinator.client._last_traffic = time.monotonic()
+    hass.config_entries.async_update_entry(
+        coordinator.config_entry, options={**coordinator.config_entry.options, "local_control": False}
+    )
+    coordinator.cloud.async_login.side_effect = login
+    with pytest.raises(HomeAssistantError, match="The pump is (being turned )?off"):
+        await press(coordinator, "run_mode", "Water movement")
+    coordinator.client._power_offs = 0
+    coordinator.cloud.async_set_mode.assert_not_awaited()
+
+
+async def test_power_on_does_not_end_a_feeding_reported_during_a_failing_read(coordinator, lan):
+    async def read(did):
+        coordinator.client._process_push(MODE_1[:-1] + b"\2")
+        raise GizwitsCloudError("no answer")
+
+    coordinator.cloud.async_get_device_status.side_effect = read
+    lan.errors = [DOWN]
+    with pytest.raises(HomeAssistantError, match="paused for feeding"):
+        await coordinator.async_set_power(True)
+    coordinator.cloud.async_set_mode.assert_not_awaited()
+
+
 async def test_unload_ends_a_list_after_the_step_that_runs(coordinator, lan):
     unload = None
 

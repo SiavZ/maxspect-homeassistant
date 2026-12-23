@@ -510,6 +510,12 @@ def test_adjust_schedule_refused() -> None:
     refused(act, "adjust_schedule", lamp(auto=schedule((0, 0, 0), (0, 5, 80), (0, 10, 80), (0, 15, 0))), stretch=-10)
     refused(act, "adjust_schedule", lamp(auto=schedule((21, 5, 0), (21, 15, 0))), stretch=-60)
     refused(act, "adjust_schedule", lamp(auto=schedule(*((0, n * 5, 50) for n in range(7)))), stretch=10)
+    # The 10 minutes between points would push the first one before midnight, or the last one after it.
+    early = schedule(*((0, n * 5, 50) for n in range(11)), (2, 30, 0))
+    late = schedule(*((23, minute, 50) for minute in (0, 40, 45, 50, 55)))
+    for points in (early, late):
+        with pytest.raises(ServiceValidationError, match="do not fit"):
+            act("adjust_schedule", lamp(auto=points), stretch=-200)
     # Two points would end at the same time.
     tight = schedule((0, 0, 1), (0, 5, 1), (0, 10, 1), (0, 15, 1), (0, 20, 1))
     refused(act, "adjust_schedule", lamp(auto=tight), stretch=60)
@@ -699,6 +705,7 @@ def test_output(monkeypatch) -> None:
         # SetE8AdaptModeDialog.java:122: day 6 of 10 from 60 %
         (Sensor, "acclimation_level", lamp(energy_saving=saving("03 05 50 16 00 06 00 0A 3C 05")), 80),
         (Sensor, "acclimation_level", lamp(energy_saving=saving("03 05 50 16 00 06 00 0A 3C 00")), 100),
+        (Sensor, "acclimation_level", lamp(energy_saving=saving("03 05 50 16 00 06 00 1E 32 02")), 97),  # 96.67
         (Select, "demo", lamp(quick_display=bytes((2, 0, 0))), "Loop"),
         (Select, "photo_lighting", lamp(photo_lighting=bytes((80, 80, 80, 80, 20, 20, 20, 20))), "SPS"),
         (Select, "photo_lighting", lamp(), "Custom"), (Select, "photo_lighting", {}, None),

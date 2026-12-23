@@ -389,18 +389,21 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         if self.cloud is None:
             _LOGGER.error("Cloud control unavailable: credentials not configured")
             raise GizwitsCloudError("Cloud credentials not configured")
-        if changes != {"Mode": MODE_OFF}:
+        guarded, now = changes != {"Mode": MODE_OFF}, None
+        if guarded:
+            self._stop_if_turning_off()
             try:
                 now = await self._async_mode_before_cloud_write(started, lan_failed)
             except GizwitsCloudError:
                 if protection(None, changes):
-                    raise
-                now = None  # power on does not need to know
-            if self.client.turning_off:
-                raise HomeAssistantError("The pump is being turned off.")
+                    raise  # only power on does not need to know
+        await self._ensure_cloud_ready()
+        if guarded:  # last, because the pump or the user may have turned it off during the requests
+            self._stop_if_turning_off()
+            if self._pushed_at.get("Mode", -1) >= started:
+                now = self.client.reported_mode
             if text := protection(now, changes):
                 raise HomeAssistantError(text)
-        await self._ensure_cloud_ready()
         try:
             if only_mode:
                 await self.cloud.async_set_mode(mode, did=self._cloud_did)
@@ -428,11 +431,9 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         if time.monotonic() < self._write_lock_until:
             return self._pump_mode  # just sent from here, nobody else shows it yet
 
-        def just_reported() -> int | None:
-            return self.client.reported_mode if self._pushed_at.get("Mode", -1) >= started else None
-
         # After a failed LAN write the connection may be dead without a sign of it.
-        if (mode := just_reported() if lan_failed else self.client.live_mode) is not None:
+        alive = not lan_failed or self._pushed_at.get("Mode", -1) >= started
+        if (mode := self.client.reported_mode if lan_failed else self.client.live_mode) is not None and alive:
             return mode
         # A task of its own, because a power off must not wait for the answer.
         self._mode_read = read = self.hass.async_create_task(self._async_cloud_attrs())
@@ -443,8 +444,11 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             read.cancel()
         if read.cancelled():
             raise HomeAssistantError("The pump is being turned off.")
-        reported = read.result()
-        return _mode_from_report(reported) if (mode := just_reported()) is None else mode
+        return _mode_from_report(read.result())
+
+    def _stop_if_turning_off(self) -> None:
+        if self.client.turning_off:
+            raise HomeAssistantError("The pump is being turned off.")
 
     async def _async_restore_run_mode(self, before: int | None, sent: Mapping[str, Any], stopped: bool) -> str:
         """A later step of a pump write failed: go back to the run mode from before. What to tell the user.

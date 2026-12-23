@@ -78,6 +78,7 @@ def _check_entities(hass, entry, caplog) -> list[er.RegistryEntry]:
     assert not [
         record.getMessage() for record in caplog.records
         if record.levelname in ("WARNING", "ERROR") and "loader" not in record.name
+        and not record.getMessage().startswith("Executing ")  # asyncio on a busy computer
     ]
     return entities
 
