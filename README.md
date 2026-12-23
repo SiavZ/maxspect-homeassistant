@@ -194,9 +194,9 @@ United States unless you chose another region there; the form starts with Europe
 2. Search for "Maxspect"
 3. Select **Gyre pump (local network and cloud)** and enter its **IP address**,
    or select **Light or aquarium (cloud)**, which needs no address
-4. Enter your **Syna-G+ app login** (email, password, region). An account that
-   you open with the Google or Facebook button has no password and does not work
-   here
+4. Enter your **Syna-G+ app login** (email or phone number, password, region).
+   An account that you open with the Google or Facebook button has no password and
+   does not work here
 5. If the account has several devices of this kind, choose the one to add: for a
    pump, the one that has the IP address you entered. Repeat these steps for the
    next one
@@ -336,7 +336,9 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
 
 - **The mode comes first.** As in the app, a light takes channel values only in
   mode Manual and a schedule only in mode Auto. A scene that sets the mode and
-  the channels together can fail: use a script that sets the mode first.
+  the channels together can fail: use a script that sets the mode first. As in the
+  app, the L165 forgets the color of a moonlight that is turned off, so a scene
+  can bring it back in Blue.
 - **No questions asked.** Where the app asks "are you sure?" (power on, pump
   off, forced heating, heater off), Home Assistant does it at once.
 - **A Gyre pump that is off stays off** until you turn it on, and one that is

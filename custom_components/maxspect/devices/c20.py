@@ -272,7 +272,7 @@ def _temperature(key: str, attr: str, *, main: bool) -> Sensor:
         letter = "B" if b_is_main is main else "A"
         value, correction = attrs.get(attr), attrs.get("Calibration2" if letter == "B" else "Calibration1")
         known = value is not None and correction is not None
-        return {"probe": f"Probe {letter}", "uncorrected": round(value - correction, 1) if known else None}
+        return {"probe": f"Probe {letter}", "uncorrected_celsius": round(value - correction, 1) if known else None}
 
     return Sensor(
         key=key,

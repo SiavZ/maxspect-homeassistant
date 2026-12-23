@@ -70,7 +70,7 @@ async def test_refresh_ack_alone_never_replaces_schedule(hass, gyre_config_entry
         await coordinator.async_refresh_program()
     assert coordinator.saved_settings['Auto'] == AUTO
     assert coordinator.settings_received == before
-    assert coordinator.refresh_status == 'No fresh schedule received; saved values retained'
+    assert coordinator.refresh_status == 'No schedule received from controller; showing the last known one'
     await coordinator.async_shutdown()
 
 

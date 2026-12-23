@@ -397,7 +397,41 @@ async def test_feeding_started_through_the_cloud_takes_the_duration_from_there(f
     coordinator.cloud.async_get_device_status.return_value = {"attr": {"Mode": 1, "Time_Feed": 30}}
     lan.errors = [DOWN]
     await coordinator.async_set_mode(2)
+    assert coordinator.saved_settings["Time_Feed"] == 30
     assert coordinator.attrs["_feeding_until"] - dt_util.utcnow().timestamp() == pytest.approx(30 * 60 + 15, abs=5)
+
+
+@pytest.mark.parametrize("mode_in_cloud", [1, 3])
+async def test_cloud_without_a_connection_to_the_pump_changes_nothing_here(freezer, coordinator, lan, mode_in_cloud):
+    """It has values from long ago and refuses the write. The next try over the LAN builds on what the pump said."""
+    report_manual(coordinator, "06000105000109")
+    coordinator.client._process_push(bytes.fromhex("14000000080000" "1e"))
+    freezer.tick(20)
+    coordinator.cloud.async_get_device_status.return_value = {
+        "attr": {"Mode": mode_in_cloud, "Time_Feed": 5, **manual("06000105000003")}
+    }
+    coordinator.cloud.async_set_mode.side_effect = GizwitsCloudError("The device is offline")
+    lan.errors = [DOWN, DOWN]
+    for _ in range(2):
+        with pytest.raises((GizwitsCloudError, HomeAssistantError)):
+            await (coordinator.async_set_mode(2) if len(lan.errors) == 2 else press(coordinator, "pump_a_speed", 70))
+    await press(coordinator, "pump_a_speed", 70)
+    assert lan.await_args == call({"Manual": bytes.fromhex(manual("06000107000109")["Manual"])})
+    await coordinator.async_set_mode(2)
+    assert coordinator.attrs["_feeding_until"] - dt_util.utcnow().timestamp() == pytest.approx(30 * 60 + 15, abs=5)
+
+
+async def test_failed_end_of_feeding_is_tried_again(freezer, coordinator, lan):
+    """The LAN is down for a moment, and the cloud has a mode from long ago."""
+    await coordinator.async_set_mode(2)
+    freezer.tick(60)
+    coordinator.cloud.async_get_device_status.return_value = {"attr": {"Mode": 1}}
+    coordinator.cloud.async_set_mode.side_effect = GizwitsCloudError("The device is offline")
+    lan.errors = [DOWN]
+    until = coordinator.attrs["_feeding_until"]
+    with pytest.raises(GizwitsCloudError):
+        await coordinator.async_set_mode(4)
+    assert coordinator.attrs["Mode"] == 2 and coordinator._memory["_feeding_until"] == until
 
 
 @pytest.mark.parametrize("found", [3, 2])
@@ -411,7 +445,6 @@ async def test_old_report_during_the_lan_attempt_does_not_hide_a_stop(coordinato
     with pytest.raises(HomeAssistantError, match="is off|for feeding"):
         await press(coordinator, "run_mode", "Water movement")
     coordinator.cloud.async_set_mode.assert_not_awaited()
-    assert coordinator.attrs["Mode"] == found
 
 
 async def test_resume_asks_whether_the_pump_was_turned_off_during_the_feeding(coordinator, lan):
@@ -427,9 +460,10 @@ async def test_resume_asks_whether_the_pump_was_turned_off_during_the_feeding(co
 
 
 async def test_off_of_the_pump_counts_more_than_a_feeding_in_the_cloud(coordinator, lan):
-    """The cloud is behind: the pump was turned off during the feeding."""
+    """The cloud is behind: the pump was turned off during the feeding. A new connection failed since."""
     coordinator.client._process_push(MODE_1[:-1] + b"\3")
     coordinator.client._connected = False
+    coordinator.client._reported = {}
     coordinator.cloud.async_get_device_status.return_value = {"attr": {"Mode": 2}}
     await coordinator.async_seed_from_cloud(fallback=True)
     assert coordinator.attrs["Mode"] == 3
@@ -885,16 +919,13 @@ async def test_run_mode_is_not_restored_over_a_change_made_elsewhere(coordinator
     assert lan.await_count == 2
 
 
-@pytest.mark.parametrize(("found", "text"), [
-    ({"Mode": 3}, "^The pump is off. Turn it on first.$"),
-    ({"Mode": 0, "Manual": "06000109000109".ljust(124, "0")}, "run mode of the pump is now Water movement"),
-])
-async def test_run_mode_is_not_restored_after_a_refusal_before_the_cloud_write(coordinator, lan, found, text):
+@pytest.mark.parametrize("found", [{"Mode": 3}, {"Mode": 0, "Manual": "06000109000109".ljust(124, "0")}])
+async def test_run_mode_is_not_restored_after_a_refusal_before_the_cloud_write(coordinator, lan, found):
     """The second step fails over the LAN, and the cloud shows what somebody did in between."""
     report_manual(coordinator, MANUAL)
     coordinator.cloud.async_get_device_status.return_value = {"attr": found}
     lan.errors = [None, DOWN]
-    with pytest.raises(HomeAssistantError, match=text):
+    with pytest.raises(HomeAssistantError, match="run mode of the pump is now Water movement"):
         await act(coordinator, "set_gyre_flow", FLOW)
     assert lan.await_count == 2
     coordinator.cloud.async_set_mode.assert_not_awaited()

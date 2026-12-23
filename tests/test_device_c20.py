@@ -336,8 +336,8 @@ def test_reads(key, changes, value) -> None:
     ("b_is_main", "main", "secondary"),
     [
         # TempRectifyActivity.java:273-333: a correction belongs to its probe, also when the other one is the main one
-        (True, {"probe": "Probe B", "uncorrected": 26.5}, {"probe": "Probe A", "uncorrected": 25.5}),
-        (False, {"probe": "Probe A", "uncorrected": 25.0}, {"probe": "Probe B", "uncorrected": 27.0}),
+        (True, {"probe": "Probe B", "uncorrected_celsius": 26.5}, {"probe": "Probe A", "uncorrected_celsius": 25.5}),
+        (False, {"probe": "Probe A", "uncorrected_celsius": 25.0}, {"probe": "Probe B", "uncorrected_celsius": 27.0}),
     ],
 )
 def test_which_probe_a_temperature_is_from(b_is_main, main, secondary) -> None:
@@ -348,7 +348,7 @@ def test_which_probe_a_temperature_is_from(b_is_main, main, secondary) -> None:
     assert ENTITIES["temperature_1"].extra(attrs) == main
     assert ENTITIES["temperature_2"].extra(attrs) == secondary
     del attrs["Calibration1"], attrs["Calibration2"]
-    assert ENTITIES["temperature_1"].extra(attrs) == {**main, "uncorrected": None}
+    assert ENTITIES["temperature_1"].extra(attrs) == {**main, "uncorrected_celsius": None}
     assert ENTITIES["temperature_1"].extra({"Temperature1": 25.5}) == {}
     # The tank has not reported a change yet: its temperatures are from before it
     for name in ("Switch_Temperature", "Calibration1", "Calibration2"):
