@@ -258,7 +258,9 @@ async def test_controls(hass, cloud, domain, service, entity, data, wire) -> Non
     cloud.async_set_attrs.assert_awaited_once_with(wire, did=DID)
 
 
-@pytest.mark.parametrize(("on", "changes"), [(True, {}), (False, {"pump": 0, "RGB": "00ff8000"})])
+@pytest.mark.parametrize(("on", "changes"), [
+    (True, {}), (False, {"pump": 0, "RGB": "00ff8000"}), (False, {"MODE": "shutDown"}),
+])
 async def test_turning_off_what_is_off_is_no_error(hass, cloud, on, changes) -> None:
     coordinator = await _setup(hass)
     await _poll(hass, coordinator, cloud, **changes)
@@ -630,6 +632,42 @@ async def test_no_poll_request_after_a_write_that_waited_behind_the_clock(hass, 
     cloud.async_set_attrs.side_effect = None
     await _poll(hass, coordinator, cloud, MODE="auto")
     assert _sent(cloud)[-1] == {"MODE": "manual"}
+
+
+async def test_newer_report_ends_the_hold(hass, cloud) -> None:
+    """One value holds several settings: what somebody else changed in it counts, also just after a write."""
+    coordinator = await _setup(hass)
+    await coordinator.async_write(lambda a: {"RGB": b"\1\2\3\4"})
+    await coordinator.async_write(lambda a: [{"RGB": b"\1\2\3\5"}, {"RGB": b"\1\2\3\6"}])
+    for older in (REPORT["RGB"], "01020304", "01020305", "bad"):
+        await _poll(hass, coordinator, cloud, RGB=older)
+        assert coordinator.attrs["RGB"] == b"\1\2\3\6"
+    await _poll(hass, coordinator, cloud, RGB="00020306")
+    assert coordinator.attrs["RGB"] == b"\0\2\3\6" and not coordinator._held
+    # Without a value from before the write there is no telling whether a report is from before it
+    coordinator.client.state.generic_attrs.pop("channel_1")
+    await coordinator.async_write(lambda a: {"channel_1": 70})
+    await _poll(hass, coordinator, cloud)
+    assert coordinator.attrs["channel_1"] == 70
+
+
+@pytest.mark.parametrize(("code", "stored"), [(9042, None), (None, 7)])
+async def test_refused_step_leaves_nothing_behind(hass, cloud, code, stored) -> None:
+    """What was stored for it before stays only when it can have arrived all the same."""
+    coordinator = await _setup(hass)
+    await coordinator.async_write(lambda a: {"_days": 14})
+    cloud.async_set_attrs.side_effect = error = GizwitsCloudError("no")
+    error.code = code
+    with pytest.raises(GizwitsCloudError):
+        await coordinator.async_write(lambda a: [{"_until": 7, "_days": 3}, {"MODE": 1}])
+    assert coordinator.attrs.get("_until") == coordinator._memory.get("_until") == stored
+    assert coordinator.attrs["_days"] == (3 if stored else 14)
+
+    # What belongs to a step that was sent stays
+    cloud.async_set_attrs.side_effect = [None, error]
+    with pytest.raises(GizwitsCloudError):
+        await coordinator.async_write(lambda a: [{"_until": 8}, {"channel_1": 1}, {"MODE": 1}])
+    assert coordinator.attrs["_until"] == 8
 
 
 @pytest.mark.parametrize("product", [replace(

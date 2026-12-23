@@ -262,7 +262,16 @@ def _correction(key: str, name: str, attr: str) -> Number:
     )
 
 
-def _temperature(key: str, attr: str) -> Sensor:
+def _temperature(key: str, attr: str, *, main: bool) -> Sensor:
+    def probe(attrs: Attrs) -> dict[str, Any]:
+        """Which probe it is, and what it measures without its correction (TempRectifyActivity.java:273-333)."""
+        if (b_is_main := attrs.get("Switch_Temperature")) is None:
+            return {}
+        letter = "B" if b_is_main is main else "A"
+        value, correction = attrs.get(attr), attrs.get("Calibration2" if letter == "B" else "Calibration1")
+        known = value is not None and correction is not None
+        return {"probe": f"Probe {letter}", "uncorrected": round(value - correction, 1) if known else None}
+
     return Sensor(
         key=key,
         translation_key=key,
@@ -270,6 +279,7 @@ def _temperature(key: str, attr: str) -> Sensor:
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         read=lambda attrs: attrs.get(attr),
+        extra=probe,
     )
 
 
@@ -322,8 +332,8 @@ ENTITIES = (
         translation_key="mode",
         read=lambda attrs: {True: "Running", False: "Standby"}.get(_is_on(attrs)),
     ),
-    _temperature("temperature_1", "Temperature1"),
-    _temperature("temperature_2", "Temperature2"),
+    _temperature("temperature_1", "Temperature1", main=True),
+    _temperature("temperature_2", "Temperature2", main=False),
     _level_sensor("pump_level", _pump_speed),
     _level_sensor(
         "skimmer_level", lambda attrs: _level_if_on(attrs, "Switch_Skimmer", "Level_Skimmer")

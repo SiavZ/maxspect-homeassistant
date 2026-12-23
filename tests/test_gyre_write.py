@@ -237,6 +237,11 @@ async def test_lost_connection_raises_and_does_not_repeat(connect):
         await client.async_write_attrs({"Time_Feed": 15})
     assert len(pump.writes) == 1
     assert not client.connected
+    assert client.write_sent  # the pump can have it
+    await pump.stop()
+    with pytest.raises(MaxspectConnectionError):
+        await client.async_write_attrs({"Mode": 2})
+    assert not client.write_sent
 
 
 async def test_write_is_not_repeated_when_someone_turned_the_pump_off(connect):

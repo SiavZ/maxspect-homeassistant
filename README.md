@@ -93,8 +93,8 @@ re-enabling it**, so the old Python client is no longer loaded.
 | 🔄 Testing | LED L165 | Light |
 | ❓ Unknown | LED L260 / L265 / L290 | Light |
 | ❓ Unknown | LED E8 | Light |
-| ❓ Unknown | Aquarium 20 (20 litre tank) | Combo |
-| ❓ Unknown | Aquarium system | Combo |
+| ❓ Unknown | Aquarium 20 (20 litre tank, "Pico 2" in the app) | Combo |
+| ❓ Unknown | Aquarium system ("Smart Aquariums" in the app) | Combo |
 
 **Legend:** ✅ tested and confirmed working — 🔄 testing in progress — ❓ implemented but untested
 
@@ -345,6 +345,10 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
   waits up to 10 seconds for it before it sends anything but power on or off.
 - **Changed the pump in the app while Home Assistant was not connected to it?**
   Press *Refresh schedule and settings* before you change its flow here.
+- **The clock of the Gyre.** The app sets it each time you open the pump there.
+  Home Assistant sets it only with *Sync pump clock* and `set_gyre_schedule`.
+  If you run a schedule without the app, press that button after a change to or
+  from summer time, or let an automation press it once a day.
 - **Feeding.** Home Assistant ends a feeding that it started: on the Gyre 15
   seconds after its countdown, on the Aquarium system with the first poll that
   comes 45 seconds or more after its duration. The Aquarium system therefore
@@ -357,6 +361,9 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
   between two changes: to move the period later, set the off time first. If that
   is refused too, go through a time in between. Between two presses of *Toggle
   light*, wait until *Light on* has changed.
+- **Photo light of L260/L265/L290 and E8.** Opening the light in the app while it
+  is in Photo mode sends the app's own photo light, which replaces the values
+  you set here. Change to Manual or Auto before you open the app.
 - **E8.** After a schedule change, set power saving again if you use it.
 - **L165.** The app has no off button for this light. *Power* uses the off mode
   from the light's own list of modes, which has not been checked on a real light.
@@ -385,7 +392,10 @@ attribute. **Pump A/B active pattern** and **Pump A/B programmed power** select
 the active entry using the controller clock, or Home Assistant local time until
 the controller reports its clock after startup. Percentages are programmed
 settings, not instantaneous output or electrical watts. Alternating settings
-include the signed secondary percentage in `alternate_power_percent`.
+include the signed secondary percentage in `alternate_power_percent`. If the
+pump has an Alternating setting that cannot work, because its speed is not above
+its lowest speed, the entry has a `problem` attribute, where the app shows a
+warning.
 
 **Refresh schedule and settings** requests data without writing settings. The
 integration also requests settings over LAN every minute. The refresh status

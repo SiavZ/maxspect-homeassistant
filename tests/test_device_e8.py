@@ -502,6 +502,11 @@ def test_adjust_schedule_refused() -> None:
     for change in (-60, 60):
         with pytest.raises(ServiceValidationError, match="the opposite"):
             act("adjust_schedule", lamp(auto=overnight), stretch=change)
+    # A break at noon that is longer than the night
+    twice_a_day = schedule((6, 0, 0), (7, 0, 80), (8, 0, 0), (20, 0, 0), (21, 0, 80), (22, 0, 0))
+    assert act("adjust_schedule", lamp(auto=twice_a_day), stretch=60) == {
+        "auto": schedule((5, 30, 0), (6, 30, 80), (7, 30, 0), (20, 30, 0), (21, 30, 80), (22, 30, 0))
+    }
     late = schedule((0, 0, 0), (8, 0, 80), (16, 0, 80), (24, 0, 0))
     assert act("adjust_schedule", lamp(auto=late), brightness=5) == {
         "auto": schedule((0, 0, 0), (8, 0, 85), (16, 0, 85))

@@ -93,11 +93,11 @@ class DescribedEntity(MaxspectEntity):
         await self.coordinator.async_write(build)
 
     async def _async_turn_off(self, value: Any) -> None:
-        """For switches and lights. What is off already is no error in a mode that forbids changes."""
+        """For switches and lights. What is off already, or part of a device that is off, is no error."""
         try:
             await self._async_write(value)
         except ServiceValidationError:
-            if self.is_on is not False:
+            if self.is_on is not False and self.coordinator.product.is_on(self.coordinator.attrs) is not False:
                 raise
 
 

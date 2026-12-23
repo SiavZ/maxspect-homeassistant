@@ -332,6 +332,26 @@ def test_reads(key, changes, value) -> None:
     assert read(key, **changes) == value
 
 
+@pytest.mark.parametrize(
+    ("b_is_main", "main", "secondary"),
+    [
+        # TempRectifyActivity.java:273-333: a correction belongs to its probe, also when the other one is the main one
+        (True, {"probe": "Probe B", "uncorrected": 26.5}, {"probe": "Probe A", "uncorrected": 25.5}),
+        (False, {"probe": "Probe A", "uncorrected": 25.0}, {"probe": "Probe B", "uncorrected": 27.0}),
+    ],
+)
+def test_which_probe_a_temperature_is_from(b_is_main, main, secondary) -> None:
+    attrs = {
+        "Switch_Temperature": b_is_main, "Temperature1": 25.5, "Temperature2": 26.0,
+        "Calibration1": 0.5, "Calibration2": -1.0,
+    }
+    assert ENTITIES["temperature_1"].extra(attrs) == main
+    assert ENTITIES["temperature_2"].extra(attrs) == secondary
+    del attrs["Calibration1"], attrs["Calibration2"]
+    assert ENTITIES["temperature_1"].extra(attrs) == {**main, "uncorrected": None}
+    assert ENTITIES["temperature_1"].extra({"Temperature1": 25.5}) == {}
+
+
 def test_hidden_only_while_the_parent_is_off() -> None:
     for key, parent in (
         ("sunrise_sunset_duration", "Switch_Fade"),

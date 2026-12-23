@@ -27,6 +27,14 @@ def test_malformed_program_is_not_partially_accepted(raw):
     assert decode_program(raw, scheduled=True) == []
 
 
+def test_alternating_pattern_that_cannot_work_is_marked():
+    """The app warns about it (DashBoardFragment.java:255-395). Here pump B goes from +50 % to +50 %."""
+    entry = decode_program("0c0001050301054a4a01054444".ljust(124, "0"), scheduled=False)[0]
+    assert "problem" not in entry["a"] and "lowest speed" in entry["b"]["problem"]
+    entry = decode_program("0c0001050301054a4a01044444".ljust(124, "0"), scheduled=False)[0]
+    assert "problem" not in entry["b"]
+
+
 def test_manual_and_invalid_speed():
     entries = decode_program('06000105040108', scheduled=False)
     assert entries[0]['a']['pattern'] == 'Constant speed'

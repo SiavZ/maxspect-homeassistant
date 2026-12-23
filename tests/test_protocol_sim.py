@@ -214,7 +214,7 @@ class FakeGizwitsDevice:
             # Phase 3: Send queued pushes and handle heartbeats
             while True:
                 # Send any queued pushes
-                if self._pushes:
+                if self._pushes and self._writer is writer:  # not a closed connection
                     data = self._pushes.pop(0)
                     writer.write(data)
                     await writer.drain()

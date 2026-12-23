@@ -375,6 +375,8 @@ class MaxspectClient:
         self._unconfirmed: dict[str, int | bytes] = {}
         self._confirmed_event = asyncio.Event()
         self._write_serial = 0
+        # Whether the last write got as far as sending, so that the pump may have it without an answer.
+        self.write_sent = False
         self._polling = polling
         self._last_traffic = 0.0
         self._last_full_read = 0.0
@@ -784,6 +786,7 @@ class MaxspectClient:
         payload = _write_payload(values)
         with self.power_off() if values == _POWER_OFF else nullcontext():
             async with self._mode_lock:
+                self.write_sent = False
                 try:
                     await self._async_write_attrs(values, payload, known)
                 except OSError as err:
@@ -850,6 +853,7 @@ class MaxspectClient:
         if not self.connected:
             raise MaxspectConnectionError("Connection to the pump was lost.")
         assert self._writer is not None
+        self.write_sent = True
         self._writer.write(_build_frame(command, payload=payload))
         await self._writer.drain()
 

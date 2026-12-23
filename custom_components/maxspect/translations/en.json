@@ -128,8 +128,8 @@
       "channel_6":     { "name": "Channel 6" },
       "channel_7":     { "name": "Channel 7" },
       "channel_8":     { "name": "Channel 8" },
-      "temperature_1": { "name": "Temperature 1" },
-      "temperature_2": { "name": "Temperature 2" },
+      "temperature_1": { "name": "Main probe temperature" },
+      "temperature_2": { "name": "Secondary probe temperature" },
       "pump_level":    { "name": "Pump level" },
       "skimmer_level": { "name": "Skimmer level" },
       "ch1_rpm":       { "name": "Channel 1 RPM" },
@@ -238,7 +238,7 @@
     },
     "set_photo_light": {
       "name": "Set the photo light",
-      "description": "Sets the light of an L260/L290 or E8 for taking pictures. The light must be in Photo mode.",
+      "description": "Sets the light of an L260/L290 or E8 for taking pictures. The light must be in Photo mode. Opening the light in the app while it is in Photo mode replaces these values with the app's own.",
       "fields": {
         "values": {
           "name": "Values",

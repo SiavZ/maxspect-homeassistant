@@ -73,7 +73,9 @@ def decode_program(value: object, *, scheduled: bool) -> list[dict]:
                     low_direction, low_speed = block[5:7] if pattern == 3 else block[3:5]
                     if low_direction not in (0, 1) or low_speed > 10:
                         return []
-                    settings["alternate_power_percent"] = low_speed * 10 * (1 if low_direction else -1)
+                    settings["alternate_power_percent"] = low = low_speed * 10 * (1 if low_direction else -1)
+                    if low >= settings["signed_power_percent"]:
+                        settings["problem"] = "The speed is not above the lowest speed. Set this pattern again."
                 if pattern in (1, 2):
                     settings["pulse_time"] = _seconds(block[3])
                 elif pattern == 3:

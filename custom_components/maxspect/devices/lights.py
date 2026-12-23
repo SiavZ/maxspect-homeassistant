@@ -65,20 +65,17 @@ def show_points(points: Points) -> list[dict]:
     ]
 
 
-def _night(points: Points) -> int:
-    """Minutes of the longest time without light, also over midnight."""
+def _light(points: Points) -> int:
+    """The light of a whole day, also over midnight: minutes times the levels at both ends."""
     points = sorted(points)
-    two_days = points + [(minute + _DAY, levels) for minute, levels in points]
-    longest = night = 0
-    for (start, old), (end, new) in pairwise(two_days):
-        night = 0 if any(old + new) else night + end - start
-        longest = max(longest, night)
-    return min(longest, _DAY)
+    return sum(
+        (end - start) % _DAY * sum(old + new) for (start, old), (end, new) in pairwise([*points, points[0]])
+    )
 
 
 def check_stretch(before: Points, after: Points, change: int) -> None:
     """The app stretches from the first to the last point: light over midnight gets longer from a shorter day."""
-    if (_night(after) - _night(before)) * change > 0:
+    if (_light(after) - _light(before)) * change < 0:
         refuse(
             "With this schedule the change would do the opposite, for example because it has light at midnight. "
             "Set a new schedule instead."

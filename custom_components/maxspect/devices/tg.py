@@ -559,12 +559,11 @@ PRODUCT = Product(
             read=lambda attrs: times[1] // 60 if (times := _lamp_times(attrs)) else None,
             write=lambda attrs, value: _set_lamp_times(attrs, duration=_whole(value) * 60),
         ),
-        # Main tank and sump tank.
         Sensor(
-            key="temperature_1", translation_key="temperature_1", read=lambda attrs: attrs.get("Temp_051"), **_TEMPERATURE
+            key="temperature_1", name="Main tank temperature", read=lambda attrs: attrs.get("Temp_051"), **_TEMPERATURE
         ),
         Sensor(
-            key="temperature_2", translation_key="temperature_2", read=lambda attrs: attrs.get("Temp_052"), **_TEMPERATURE
+            key="temperature_2", name="Sump tank temperature", read=lambda attrs: attrs.get("Temp_052"), **_TEMPERATURE
         ),
         _problem("main_tank_too_cold", "Main tank temperature too low", "Level_Low_051"),
         _problem("main_tank_too_warm", "Main tank temperature too high", "Level_High_051"),

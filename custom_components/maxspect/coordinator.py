@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, timedelta
 import logging
@@ -81,6 +81,11 @@ _NO_PRODUCT = Product(
 )
 
 
+def _is_news(reported: Any, sent: Any, older: Collection[Any]) -> bool:
+    """Whether a report counts after a write: it has the sent value, or one that is not from before."""
+    return reported == sent or reported is not None and bool(older) and reported not in older
+
+
 class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
     """Coordinator to manage fetching Maxspect device data."""
 
@@ -101,7 +106,8 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         # What the product modules work with: reported values, sent values, keys that start with "_".
         self.attrs: dict[str, Any] = {}
         self.online = True
-        self._held: dict[str, tuple[Any, float]] = {}
+        # Sent value, until when it is shown, and the values from before that a late report can still have.
+        self._held: dict[str, tuple[Any, float, list[Any]]] = {}
         self._memory: dict[str, Any] = {}
         # Pump values that are shown but do not come from the pump: read from disk, or only sent.
         self._unreported: set[str] = set()
@@ -169,25 +175,22 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         return PRODUCT_KEY_TO_DEVICE_TYPE.get(pk, DEVICE_TYPE_GYRE)
 
     def _on_device_push(self) -> None:
-        self._unreported -= self.client.last_report_attrs.keys()
-        self._remember_settings(self.client.last_report_attrs)
-        self._end_holds(self.client.last_report_attrs)
-        reported_mode = _mode_from_report(self.client.last_report_attrs)
-        self._pushed_at.update(dict.fromkeys(self.client.last_report_attrs, time.monotonic()))
-        if reported_mode is not None:
-            self._pushed_at["Mode"] = time.monotonic()
+        report = self.client.last_report_attrs
+        self._remember_settings(report)
+        self._end_holds(report)
+        reported_mode = _mode_from_report(report)
         if (
             self._local_pending_mode is not None and reported_mode is not None
             and _mode_matches_request(self._local_pending_mode, reported_mode)
         ):
             self._pending_mode = self.client.state.mode
             self._write_lock_until = 0.0
+        names = set(report)
+        if reported_mode is not None:
+            names.add("Mode")
         if time.monotonic() < self._write_lock_until:
             state = self.client.state
-            if reported_mode is not None and (
-                _mode_matches_request(self._pending_mode, reported_mode)
-                or reported_mode in (MODE_FEED, MODE_OFF) and reported_mode not in self._stale_modes
-            ):
+            if reported_mode is not None and self._mode_counts(reported_mode, self._pending_mode):
                 # Device confirmed our write via LAN, or somebody turned it off or feeds — lift cooldown early.
                 _LOGGER.debug(
                     "Device reported mode=%d after mode=%d, lifting write cooldown",
@@ -201,10 +204,18 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                     "Suppressing stale LAN push (mode=%d), reapplying pending mode=%d",
                     state.mode, self._pending_mode,
                 )
-                state.mode = self._pending_mode
+                state.mode = state.generic_attrs["Mode"] = self._pending_mode
                 state.is_on = self._pending_mode != MODE_OFF
-                return
+                names.discard("Mode")
+        self._unreported -= names & report.keys()
+        self._pushed_at.update(dict.fromkeys(names, time.monotonic()))
         self.async_set_updated_data(self.client.state)
+
+    def _mode_counts(self, reported: int, sent: int) -> bool:
+        """After a mode was sent: the pump confirms it, or somebody turned the pump off or feeds."""
+        return _mode_matches_request(sent, reported) or (
+            reported in (MODE_FEED, MODE_OFF) and reported not in self._stale_modes
+        )
 
     async def async_cloud_login(self) -> None:
         """Log in to the cloud and discover the device if needed."""
@@ -309,7 +320,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         self._end_holds({})
         self.attrs = {
             **decode(self.product, self._raw_attrs()),
-            **{name: value for name, (value, _) in self._held.items()},
+            **{name: value for name, (value, _, _) in self._held.items()},
             **self._memory,
             "_edition": self.config_entry.options.get("edition", "regular"),
             "_held": list(self._held),
@@ -328,11 +339,13 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             self._save_soon()
 
     def _end_holds(self, reported: Mapping[str, Any]) -> None:
-        """A hold ends after some seconds, or with a report that agrees with the sent value."""
+        """A hold ends after some seconds, or with a report that is not one from before the write."""
         now = time.monotonic()
         self._held = {
-            name: (value, until) for name, (value, until) in self._held.items()
-            if until > now and (name not in reported or decode_value(self.product, name, reported[name]) != value)
+            name: (value, until, older) for name, (value, until, older) in self._held.items()
+            if until > now and not (
+                name in reported and _is_news(decode_value(self.product, name, reported[name]), value, older)
+            )
         }
 
     async def async_write(self, build: Callable[[Attrs], Changes | None]) -> None:
@@ -346,30 +359,34 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                 raise HomeAssistantError("The integration was just reloaded. Try again.")
             self._rebuild_attrs()
             before = self.attrs
-            known = [before]
-            if self.device_type == DEVICE_TYPE_GYRE:
-                # The cloud and the pump can still tell the value from before a write of a moment ago.
-                reported = decode(self.product, self.client.state.generic_attrs)
-                known.append({name: value for name, value in reported.items() if name in before})
+            # The cloud and the pump can still tell the values from before the writes of a moment ago.
+            known = [before, *({name: one} for name, (_, _, older) in self._held.items() for one in older)]
             changes = build(before)
             if changes is None:
                 return
             calls = changes if isinstance(changes, list) else [changes]
             wires = [encode(self.product, call) for call in calls]
+            undo: dict[str, Any] = {}
             try:
                 for call, wire in zip(calls, wires):
                     if self._shutdown_requested and not self.client.turning_off:
                         raise HomeAssistantError("The integration was reloaded before everything was sent.")
                     if wire:
                         with self._reauth_on_wrong_login():
-                            confirmed = await self._async_send(wire, known)
-                        if not confirmed:
-                            self._hold(wire)
+                            await self._async_send(wire, known)
+                        undo = {}
+                    else:
+                        undo |= {name: self._memory.get(name) for name in call}
                     self._remember({name: value for name, value in call.items() if name.startswith("_")})
                     sent.update(call)
                 self._keep_model_choice(before, sent)
             except (GizwitsCloudError, HomeAssistantError) as err:
-                stopped = isinstance(err.__cause__, MaxspectWriteStopped)
+                if undo and (isinstance(err, GizwitsCloudAuthError) or getattr(err, "code", None)):
+                    # Refused for certain: forget what was stored for the step that did not happen.
+                    kept = {**self._memory, **undo}
+                    self._memory = {name: value for name, value in kept.items() if value is not None}
+                    self._save_soon()
+                stopped = not isinstance(err, GizwitsCloudError)
                 if text := await self._async_restore_run_mode(before.get("Mode"), sent, stopped):
                     raise HomeAssistantError(f"{str(err).rstrip('.')}.{text}") from err
                 raise
@@ -379,22 +396,21 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                     self.async_update_listeners()
                     self._plan_follow_up(sent)
 
-    async def _async_send(self, wire: dict[str, Any], known: Iterable[Mapping[str, Any]] = ()) -> bool:
-        """Called under the control lock. True when the device already confirmed the values.
+    async def _async_send(self, wire: dict[str, Any], known: Iterable[Mapping[str, Any]] | None = None) -> None:
+        """Called under the control lock.
 
-        `known` is what the values were made from, see changed_elsewhere().
+        `known` is what the values were made from, see changed_elsewhere(). Without it they are not held.
         """
         if self.device_type == DEVICE_TYPE_GYRE:
-            return await self._async_send_gyre(wire, known)
+            await self._async_send_gyre(wire, known or ())
+            return
         await self._ensure_cloud_ready()
         await self.cloud.async_set_attrs(wire, did=self._cloud_did)
-        return False
+        if known is not None:
+            self._hold(wire, known)
 
-    async def _async_send_gyre(self, wire: dict[str, Any], known: Iterable[Mapping[str, Any]]) -> bool:
-        """Send over the LAN when that is selected, else or after that through the cloud.
-
-        True when the pump confirmed the values.
-        """
+    async def _async_send_gyre(self, wire: dict[str, Any], known: Iterable[Mapping[str, Any]]) -> None:
+        """Send over the LAN when that is selected, else or after that through the cloud."""
         changes = decode(self.product, wire)
         mode = changes.get("Mode")
         only_mode = len(changes) == 1 and mode is not None
@@ -419,7 +435,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                 for name in changes:
                     self._held.pop(name, None)
                 self.async_set_updated_data(self.client.state)
-                return True
+                return
             finally:
                 self._local_pending_mode = None
         if self.cloud is None:
@@ -440,6 +456,10 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
 
         def check() -> None:
             """Directly before each request: somebody may have changed something during the one before."""
+            if mode is not None:
+                if time.monotonic() >= self._write_lock_until:
+                    self._stale_modes.clear()
+                self._stale_modes.add(self.client.state.mode)
             if not guarded:
                 return
             self._stop_if_turning_off()
@@ -453,7 +473,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                 raise HomeAssistantError(text)
 
         # Else the start of the feeding did arrive over the LAN, and only the pump's answer got lost.
-        if not lan_failed or mode != MODE_FEED or mode_now() != MODE_FEED:
+        if not (lan_failed and self.client.write_sent and mode == mode_now() == MODE_FEED):
             await self._ensure_cloud_ready()
             check()
             try:
@@ -465,14 +485,21 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                 _LOGGER.error("Cloud control failed: %s", err)
                 raise
         self._sent_at.update(dict.fromkeys(changes, time.monotonic()))
-        self._unreported.update(changes)
+        self._remember_settings({name: value for name, value in wire.items() if name == "Time_Feed"}, fresh=False)
         self.client.expect_models(changes)
         state = self.client.state
-        if mode is not None:
+        # What the pump reported meanwhile counts already.
+        during = {name: state.generic_attrs.get(name) for name in changes if self._pushed_at.get(name, -1) >= started}
+        self._hold(wire, known)
+        self._end_holds(during)
+        told = during.keys() - self._held.keys()
+        if "Mode" in told and not self._mode_counts(self.client.reported_mode, mode):
+            told.remove("Mode")
+        self._unreported.update(changes.keys() - told)
+        if "Mode" in told:
+            self._write_lock_until = 0.0
+        elif mode is not None:
             # Suppress stale LAN pushes until the device confirms the new mode.
-            if time.monotonic() >= self._write_lock_until:
-                self._stale_modes.clear()
-            self._stale_modes.add(state.mode)
             self._pending_mode = mode
             self._write_lock_until = time.monotonic() + _WRITE_COOLDOWN
             # Optimistic state update so the UI reflects the change immediately.
@@ -480,7 +507,6 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             state.is_on = mode != MODE_OFF
             state.generic_attrs["Mode"] = mode
         self.async_set_updated_data(state)
-        return False
 
     async def _async_status_before_cloud_write(self, started: float, lan_failed: bool) -> Mapping[str, Any]:
         """A mode remembered from an earlier connection could start a pump that is off by now."""
@@ -536,10 +562,15 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         if chosen:
             self.hass.config_entries.async_update_entry(self.config_entry, options={**options, **chosen})
 
-    def _hold(self, wire: dict[str, Any]) -> None:
+    def _hold(self, wire: dict[str, Any], known: Iterable[Mapping[str, Any]]) -> None:
+        """Show the sent values until the device reports them, or something else that is new."""
         wire = {name: value for name, value in wire.items() if name not in self.product.momentary}
         until = time.monotonic() + _HOLD
-        self._held.update({name: (value, until) for name, value in decode(self.product, wire).items()})
+        for name, value in decode(self.product, wire).items():
+            older = [one[name] for one in known if name in one]
+            if name in self._held:
+                older.append(self._held[name][0])
+            self._held[name] = (value, until, older)
         # The pump's own values change only when it reports them.
         if self.device_type != DEVICE_TYPE_GYRE:
             self.client.state.generic_attrs.update(wire)
@@ -680,7 +711,8 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             newer.add("Bak24")
         attrs = self.client.apply_attributes({
             key: value for key, value in attrs.items()
-            if key not in newer and (fallback or key not in self.client.received_attribute_names)
+            if key not in newer
+            and (fallback or key in self._unreported or key not in self.client.received_attribute_names)
         })
         self._unreported -= attrs.keys()
         self._remember_settings(attrs, fresh=False)

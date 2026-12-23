@@ -25,6 +25,8 @@ _MODELS = ("XF330CE", "XF350CE")
 _FEEDING_GRACE = 15
 # Seconds after which an end that was missed is dropped: the pump may be in a feeding started elsewhere.
 _FEEDING_MISSED = 600
+# Seconds after the start in which another mode can still be a report from before it: the cloud can be slow.
+_FEEDING_START = 30
 _CODES = {name: code for code, name in PATTERNS.items()}
 
 # The built-in schedules of the app, which has no names for them (ParseCoolDataUtil.java:577-1018).
@@ -75,10 +77,28 @@ def set_mode(attrs: Attrs, mode: int) -> Changes:
 
 def _end_feeding(attrs: Attrs) -> Changes | None:
     # Not due: this timer belongs to an earlier feeding, and a feeding takes 5 minutes or more.
-    due = 0 < attrs.get("_feeding_until", 0) < dt_util.utcnow().timestamp() + 60
-    if due and attrs.get("Mode") == MODE_FEED:
-        return {"Mode": MODE_EXIT_FEED, "_feeding_until": 0}
-    return None
+    now = dt_util.utcnow().timestamp()
+    if not 0 < attrs.get("_feeding_until", 0) < now + 60 or attrs.get("Mode") != MODE_FEED:
+        return None
+    # A countdown that was not used yet is newer than the plan. Each one counts once: it may be the last.
+    if (left := _time_left(attrs)) > 60 and attrs["Countdown_Feed"].hex() != attrs.get("_countdown_before"):
+        return _follow_countdown(attrs, left)
+    return {"Mode": MODE_EXIT_FEED, "_feeding_until": 0}
+
+
+def _time_left(attrs: Attrs) -> int:
+    """Seconds on the pump's countdown, 0 when it has none that can be right."""
+    hours, minutes, seconds = attrs.get("Countdown_Feed") or bytes(3)
+    left = hours * 3600 + minutes * 60 + seconds
+    return left if minutes < 60 and seconds < 60 and left <= 7200 else 0
+
+
+def _follow_countdown(attrs: Attrs, left: int) -> dict[str, Any]:
+    return {
+        "_feeding_until": dt_util.utcnow().timestamp() + left + _FEEDING_GRACE,
+        "_feeding_minutes": 0,
+        "_countdown_before": attrs["Countdown_Feed"].hex(),
+    }
 
 
 def _plan_feeding_end(
@@ -98,16 +118,18 @@ def _remember(attrs: Attrs) -> dict[str, Any]:
     until, now = attrs.get("_feeding_until"), dt_util.utcnow().timestamp()
     if not until:
         return {}
-    if attrs.get("Mode", MODE_FEED) != MODE_FEED or now > until + _FEEDING_MISSED:
+    minutes = attrs.get("_feeding_minutes")
+    starting = minutes and now < until - _FEEDING_GRACE - minutes * 60 + _FEEDING_START
+    if attrs.get("Mode", MODE_FEED) != MODE_FEED and not starting or now > until + _FEEDING_MISSED:
         return {"_feeding_until": 0}
-    if not (minutes := attrs.get("_feeding_minutes")):
+    if not minutes:
         return {}
-    countdown, before = attrs.get("Countdown_Feed", b""), attrs.get("_countdown_before")
-    if any(countdown) and not before:
-        return {"_countdown_before": countdown.hex()}  # can be left over from an earlier feeding
-    if any(countdown) and countdown.hex() != before:
-        left = countdown[0] * 3600 + countdown[1] * 60 + countdown[2]
-        return {"_feeding_until": now + left + _FEEDING_GRACE, "_feeding_minutes": 0}
+    if left := _time_left(attrs):
+        countdown, before = attrs["Countdown_Feed"].hex(), attrs.get("_countdown_before")
+        if not before:
+            return {"_countdown_before": countdown}  # can be left over from an earlier feeding
+        if countdown != before:
+            return _follow_countdown(attrs, left)
     if (reported := attrs.get("Time_Feed", minutes)) != minutes:
         return {"_feeding_until": until + (reported - minutes) * 60, "_feeding_minutes": reported}
     return {}
