@@ -587,7 +587,7 @@ A power switch "Light" (HA/switch.py:75-103), a mode sensor and eight channel se
 | Schedule, write | action | set_schedule | 1-12 points: time + six values; optional `Tc` | - | `Tc` + `auto`. No `MODE` |
 | Easy Setup | action | easy_setup | type (1.5), `Tc`, manual or auto, sunrise, sunset | - | 2.2 |
 | Dynamic Scheduling, auto | action | adjust_schedule | brightness -100..100, move, or stretch (2.12) | - | `auto` only |
-| Dynamic Scheduling, manual | action | adjust_brightness | -100..100 % | - | `channel_all`, save form `01 sign amount`. Only in Manual |
+| Dynamic Scheduling, manual | action | adjust_brightness | -100..100 % | - | App: `channel_all`, save form `01 sign amount`. Only in Manual. Home Assistant sends `Tc` plus all channels instead, on purpose: after `channel_all` the levels of the lamp would not be known until the next poll |
 | Preview a point | action | preview_light | six values | - | `Tc` + `display` (8 bytes), Auto |
 | Demo | switch | Demo | - | - | on `quick_display` `01 00 00`; off `00 00 00`. State: byte 0 > 0 |
 | Demo loop and start time | action | start_demo | loop yes/no, time | - | `quick_display` |

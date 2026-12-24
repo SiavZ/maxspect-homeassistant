@@ -272,6 +272,11 @@ An accepted call does not prove that the device did it. Only a later poll shows 
 of a light, the run mode of a tank) calls `refuse()` while that value is missing. Do not fill in a
 default: it would overwrite settings on the device. The user sees the text, and nothing is sent.
 
+**Feeding of the Aquarium system** (`devices/tg.py`). The start remembers the end and how long the feeding lasts
+(`_feeding_until`, `_feeding_seconds`). `_feeding_is_over` counts it as over 45 seconds after the end, and also when
+more time is left than the feeding lasts: then the clock of Home Assistant was set back. A feeding stored by an
+older version has no length; 6 hours, the longest feeding, is used for it.
+
 ---
 
 ## 11. How a Write Travels: the Gyre Pump
@@ -288,7 +293,8 @@ factory reset are only sent: the pump does not report them back as sent. A confi
 opposite: the write was stopped on purpose or may have arrived, and must not be sent another way.
 Before a write through the cloud the coordinator needs the mode: the one just sent, else the one from a
 live LAN connection (not after a failed LAN write), else it asks the cloud. It checks again directly
-before each request, because a login takes time. Afterwards the mode is held for 8 seconds, other values
+before each request, because a login takes time. `expect_models` runs before the request too: the pump can
+report a new model sooner than the cloud answers. Afterwards the mode is held for 8 seconds, other values
 for 20. An off or a feeding that the pump reports meanwhile, and that is not from before the write, counts at once.
 
 **When a write is refused:**
@@ -321,7 +327,7 @@ the LAN clearly later than that stays, also against an off or a feeding in the o
 sent, and that the pump never told, does not have this protection. Without both times there is no `age`: then
 only what the pump told in the last seconds stays, and in doubt the mode that protects hands in the tank counts.
 
-Three details of that rule:
+Four details of that rule:
 
 - The `age` travels with the answer it belongs to (`_async_cloud_attrs` returns both). Do not keep it in a field:
   a poll during a write would replace it.
@@ -330,10 +336,24 @@ Three details of that rule:
   refusal can disagree for a few minutes (see "Good to know" in `README.md`).
 - A run mode that was only sent is not the pump's word. An off or a feeding that the pump tells after it, also in
   telemetry alone, is.
+- A run mode that the open LAN connection told before stays known after the same mode went through the cloud,
+  because the pump need not repeat it. Not after a failed LAN write, and not while an earlier mode that was sent
+  is still not told by the pump (`"Mode"` in `_unreported`).
 
-The cloud's copy has one age for all values, but its countdown can be the one of an earlier feeding. While a
-feeding started here runs, and the pump told a countdown over the LAN since that start, the cloud's countdown is
-not taken. A feeding that only the cloud reports follows the cloud's countdown.
+**The countdown.** The cloud's copy has one age for all values, but its countdown can be the one of an earlier
+feeding. For a feeding started here (`_feeding_until` is set):
+
+- The start forgets when the pump last told a countdown (`_pushed_at`), for a start over the LAN and through the
+  cloud alike. So "the pump told a countdown" always means: since that start.
+- If the pump told one, the cloud's countdown is not taken. When the LAN gives no status and a poll uses the cloud,
+  the shown countdown is removed as well: the sensor is unknown and does not stand still. The planned end stays.
+- The start empties `_countdown_before`. The first countdown that comes is only noted, because it can be an old one.
+  Only a changed one sets the end. It is the same after a restart: `async_load_settings` drops the stored value.
+
+A feeding that only the cloud reports follows the cloud's countdown.
+
+**Unload during a refresh.** `async_shutdown` does not wait for `async_refresh_program`, which can open a new
+connection. So the refresh closes the connection itself at its end when a shutdown was asked for.
 
 ---
 

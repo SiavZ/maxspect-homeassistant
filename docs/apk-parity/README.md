@@ -87,15 +87,15 @@ The code for the ICV6 controller was not touched.
 
 | What | Count |
 |---|---|
-| Rounds with a result | 79 |
-| Attempts without a result | 26 |
-| Blockers / shoulds / nits | 62 / 130 / 179 |
-| Findings declined | 53 in whole, 5 in part |
-| Findings fixed | About 312. No file counts them: this is a subtraction, and it includes findings solved by a text or kept as a limit |
+| Rounds with a result | 91 |
+| Attempts without a result | At least 28 |
+| Blockers / shoulds / nits | 62 / 137 / 202 |
+| Findings declined | 54 in whole, 5 in part |
+| Findings fixed | About 340. No file counts them: this is a subtraction, and it includes findings solved by a text or kept as a limit |
 
 The severity count leaves out five early rounds whose severity was not recorded. [reviews.md](reviews.md) has the list and says what the words mean.
 
-13 of the 79 rounds checked the reports about the app, before any code was written. 5 were done by Astra (gpt-6.3-astra). The hidden cases of the `camp` rounds are kept outside the project, so that later reviewers can use them again.
+13 of the 91 rounds checked the reports about the app, before any code was written. 5 were done by Astra (gpt-6.3-astra). The hidden cases of the `camp` rounds are kept outside the project, so that later reviewers can use them again.
 
 **Tests**
 
@@ -103,13 +103,14 @@ The severity count leaves out five early rounds whose severity was not recorded.
 |---|---|
 | Before the work, 45683a3 | 522 passed |
 | 2470ad6 | 1933 passed |
-| After the fixes of the round on 2470ad6 | 1948 passed |
+| d889648, with the fixes of the round on 2470ad6 | 1948 passed |
+| The commit after d889648, with the fixes of the closing round | 1971 passed |
 
 The suite runs on Python 3.12 with Home Assistant 2024.12.5 and on Python 3.14 with Home Assistant 2026.10.0b0.
 
-**Deliberate breaks.** Each fix of the seven fix rounds up to 2470ad6 was undone once. A test noticed 176 of 208 at once (both sums were added up for this file). For the others a test was added, or the code made no difference. For the fixes of the round on 2470ad6, the first run had 22 breaks and the tests missed 3. One test did not really change the time zone, one check of a test was too weak, and one condition in the code was not needed. The test and the check were corrected and the condition was removed. In the second run the tests noticed all 22.
+**Deliberate breaks.** Each fix of the seven fix rounds up to 2470ad6 was undone once. A test noticed 176 of 208 at once (both sums were added up for this file). For the others a test was added, or the code made no difference. For the fixes of the round on 2470ad6, the first run had 22 breaks and the tests missed 3. One test did not really change the time zone, one check of a test was too weak, and one condition in the code was not needed. The test and the check were corrected and the condition was removed. In the second run the tests noticed all 22. For the closing round on d889648 there were 28 breaks: each fix undone once, and the breaks that its reviewers had found unnoticed. The tests noticed all 28 in the first run.
 
-**The last round, on commit 2470ad6**
+**The round on commit 2470ad6**
 
 - `outside-r9` read the whole branch.
 - Six reviewers looked at one area each: comparison with the app, hidden cases for the lights, the aquariums and the Gyre pump, start and stop of the integration, and faults across products.
@@ -117,7 +118,17 @@ The suite runs on Python 3.12 with Home Assistant 2024.12.5 and on Python 3.14 w
 - All twelve were reviewers with Opus 5.6. One more, Astra (gpt-6.3-astra), never started.
 - Result: 0 blockers, 2 shoulds, 21 nits.
 - The two shoulds: the clock sync of the devices after the clock of Home Assistant itself was corrected, and a feeding that an old countdown in the cloud ended too early.
-- The fixes are in the commit that adds this file, the one after 2470ad6. The closing round below looks at it.
+- The fixes are in d889648, the commit that added this file.
+
+**The closing round, on commit d889648**
+
+- Twelve reviewers. Six had one area each: older and newer values of the pump, its feeding timer, the clock sync, two on the documentation, and the whole branch. Six did the hidden cases, the comparison with the app and the search for any fault again.
+- Result: 0 blockers, 7 shoulds (2 in the code, 5 in the documentation), 22 nits.
+- The two in the code: *Feeding time remaining* stood still after the LAN was lost during a feeding, and an old countdown in the cloud could still end a feeding too early.
+- All shoulds are fixed in the commit after d889648. One finding was declined (`camp7-cases-aqua` N1).
+- The dispute about a lock around `async_connect` was measured. The finding stays declined, see [reviews.md](reviews.md#disputed).
+- The demo rule and the example dashboard, only read before, were run in a test Home Assistant.
+- Because this round had shoulds, the loop has not ended: one more closing round follows on the new commit.
 
 ## 5. Known limits
 
@@ -130,37 +141,42 @@ Each line says what you see, then the way out.
 - **Resume with an unknown mode** is refused, because it could start a pump that is off. Wait for a report, or turn the pump off and on.
 - **Power on when the state is not known** is sent. It can end a feeding that Home Assistant does not show.
 - **"Changed somewhere else"** is not always the exact reason for a refusal. If it comes every time, *Refresh schedule and settings* can help.
+- **Power off while a new connection to the pump opens** can fail if the cloud cannot be used either. An error is shown. Press it again.
 - **Wrong address.** Home Assistant cannot check that the address belongs to the chosen pump. With more than one pump on the account, setup always shows the choice. Check it there.
 
 ### Gyre pump: LAN is down, only the cloud answers
 
 - **Old values.** A cloud copy that is more than 8 s behind cannot always be recognized. An old off or feeding can then refuse a write until the next report.
 - **No time in the answer.** Without `updated_at` or a `Date` header, Home Assistant cannot compare the age of the two copies. The cloud copy counts, even if it is old.
+- **Restart of Home Assistant without the LAN.** Nothing is known then about when the pump told what, so the cloud copy counts, even if it is old. The pump's next report ends it.
 - **Old program that looks new.** The pump comes back to the cloud with only its measured values, or Home Assistant writes something else. The old program then looks new, and an edit that was refused before can go out and overwrite a setting. Check the flow before you change it.
-- **Power on and resume are both refused.** The pump said "off" over the LAN, and the older cloud copy says "feeding", or the other way round. Call `switch.turn_off` for the power switch, then turn the pump on. It also ends when the pump reports again, in a few minutes.
+- **Power on and resume are both refused.** The pump said "off" over the LAN, and the older cloud copy says "feeding", or the other way round. It ends when the pump reports again, in a few minutes. To try it sooner, call `switch.turn_off` for the power switch and turn the pump on within a few seconds: after 8 s the old cloud copy can count again. If that is refused too, wait for the pump's next report, or reload the integration and use what fits the state it then shows, *Resume pumps* or the power switch.
 - **An off or a feeding known only from measured values** does not stop a write while the run mode in the cloud says "running". Look at the pump before you change something.
 - **Old state after sleep.** If the computer slept, a pause or a report of the pump can be missed and an old state is shown. It ends with the next LAN connection or the next word of the pump to the cloud.
 - **Clock set forward.** If the LAN is lost before the pump's next report, the old cloud copy can be shown. The next LAN report ends it.
 - **Pump started by hand while both connections were down.** The old "off" or "feeding" stays until the pump sends its first values.
 - **Edit on the phone within 8 s after a mode change from here.** It is seen only when the pump reports it.
-- **No answer from the cloud to a write.** The sent value stays on the screen, although the device may not have it. Check the device.
+- **No answer from the cloud to a write.** An error is shown and the old value stays on the screen, although the device may have taken the new one. Look at the device or wait for the next poll.
 - **Power on is slower.** It can take up to 15 s longer than on main, because Home Assistant first asks the cloud whether the pump is feeding. Power off never waits for that.
 
 ### Gyre pump: feeding
 
 - **Nobody confirmed the start.** The error says that the pumps may pause and that Home Assistant will not start them again. Press *Resume pumps*.
-- **Restart during a feeding with the LAN away.** If the cloud has an old "running" or "off", the timer is lost for good. Press *Resume pumps*.
+- **Restart during a feeding with the LAN away.** If the cloud has an old "running" or "off", the timer is lost for good. Press *Resume pumps*. If Home Assistant shows the pump as off, turn it on instead.
 - **Slow cloud.** If the cloud shows the old mode for more than 30 s after the start, the timer is dropped. Press *Resume pumps*.
-- **LAN down.** The end follows the pump's countdown only if a 30 s poll brought it. Otherwise it follows the feeding duration.
+- **LAN lost after the pump told a countdown there.** The countdown of the cloud is not used, because it can be an old one. The planned end stays, and *Feeding time remaining* shows unknown until the pump tells a countdown over the LAN again.
+- **LAN down since the start.** The end follows the countdown in the cloud once the 30 s polls show that it changes. Otherwise it is the feeding duration plus 15 s.
 
 ### Aquarium system
 
 - **A feeding shorter than one 30 s poll** is never seen. The old end time stays until it has passed.
 - **Polling switched off.** Starting a feeding is refused. Switch on "Enable polling for updates".
 - **A longer feeding started on the phone** during a feeding from here ends 35 to 60 s early. The pumps then start early. To avoid it, start feedings from one place only.
+- **Clock of Home Assistant set back during a feeding.** Set back by less than the feeding has run so far, the feeding ends that much later. Set back by more, the tank's own countdown decides: the feeding ends 60 to 90 s early, or at the next poll if the tank tells no countdown. To end it yourself, set the run mode to *Normal*.
 
 ### Aquarium 20
 
+- **Power.** On sends 1 and off sends 0, as the app does. Main sent the reverse, and the vendor's text for this data point says the opposite of the app. Nobody has checked it on a real tank. If the switch works the wrong way round, report it and use the app until it is fixed.
 - **Circulation pump.** Nobody has checked on a real tank which value of its power switch means "on". Check that the water moves after you turn it on.
 - **Two stored colors above 100** cannot be repaired from here. Set them in the app.
 - **Toggle light pressed twice within one poll** can do the wrong thing. Wait until *Light on* has changed.
@@ -196,16 +212,20 @@ Each line says what you see, then the way out.
 
 - **No real device, cloud account or server was used.** The only request to the vendor fetched the public lists of data points. Follow [First test on a real device](../../README.md#first-test-on-a-real-device).
 - **Astra round on the final commit: owed.** The tool that starts it did not start any task that day. All other reviewers of the last rounds were Claude models, so a second kind of model should look before a release.
-- **Closing round: owed.** The fixes of the last round need a review.
+- **One more closing round: owed.** The round on d889648 had shoulds, so its fixes need a review on the commit after it.
+- **Aquarium 20 power.** Which value means "on" has to be checked on a real tank.
 - **The cloud's times.** The form and meaning of `updated_at` and `Date` come from the vendor's manual. It is not proven that `updated_at` moves with every report of a pump.
 - **Real lamps and tanks.** The bytes match the app's code. Nobody has seen a lamp or tank take them.
 - **L165.** The off mode, the firmware version, and the second key on a European account. The European server did not know the data points of that key.
 - **CI.** The Python 3.14 job may be red, because the workflow does not pin `habluetooth`. This was not checked on CI.
-- **Only read, not run.** The demo rule and the example dashboard.
-- **Not compared byte for byte with the app in the last round.** Easy setup, photo light and cloud pattern. `outside-r8` compared the photo presets and the cloud patterns 0 to 15.
+- **Not compared byte for byte with the app in the round on d889648.** The results of `adjust_schedule` and `adjust_brightness`, a few single writes of the E8 and the L260/L290 (parts of the mood light, moonlight on, lunar cycle off, the two auto switches of the E8), and a custom day of the E8 that goes over midnight.
 - **One refused edit** in a random run of `outside-r7` was not traced. A refusal is the safe side.
 - **Not looked at.** The iOS app, and the ICV6 files, which are the same as on main.
-- **One dispute** about power off is open. See [reviews.md](reviews.md#disputed).
+
+**Follow-ups outside this work, the same on main**
+
+- Home Assistant 2026.10 warns that `via_device`, as the ICV6 entities use it ([`entity.py`](../../custom_components/maxspect/entity.py)), stops working in 2027.8.0.
+- `strings.json` has no key `icv6_schedule`, which [`sensor.py`](../../custom_components/maxspect/sensor.py) uses. `translations/en.json` has it.
 
 ## 8. Mistakes during the work
 
@@ -236,5 +256,5 @@ python3 -m pytest tests/ -v
 ```
 
 - Add each later round and its rulings to [reviews.md](reviews.md), in the same commit as its fixes. Add new limits to section 5 here.
-- Next: the closing round, the Astra round, then a first test on a real device.
+- Next: one more closing round on the commit after d889648, the Astra round, then a first test on a real device.
 - The branch `feat/apk-parity` is not pushed and not merged. It waits for the owner's decision.

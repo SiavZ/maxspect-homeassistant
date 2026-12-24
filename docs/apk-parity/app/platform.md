@@ -521,7 +521,7 @@ Not read: HA/icv6_api.py, HA/translations, README.md, most of DEV.md and the exi
 - **3.5:** Tg `bak1` is the low-water alarm (firmware 4.7+): a problem sensor. Only `bak2`-`bak4` are spare.
 - **3.6:** Tg reports an available update in `bak7`. Read-only sensor, never write it. C20 `Upgrade_License` is firmware too and is not built.
 - **3.7:** Tg also has a key tone (`bak5`). For the E8 mood light [e8.md](e8.md) wins: hide it only when `product` is 2 or 3 and the serial's last five characters are above 50000.
-- **4.25:** `ConfigEntryAuthFailed` only for a wrong user or password at login (9020, 9005, HTTP 400/401 with those codes). A server fault, a rate limit (9041) or bad JSON at login stays retryable.
+- **4.25:** `ConfigEntryAuthFailed` only for a wrong user or password at login (9020, 9005, 9004, HTTP 400/401 with those codes). A server fault, a rate limit (9041) or bad JSON at login stays retryable.
 - **4.20:** the account name is also logged at warning level.
 - `Countdown_Feed` is 4 bytes and written whole; it is no example of a short block.
 - **First write test on a real device:** write only the clock, read it back, and check in the app that no schedule changed.

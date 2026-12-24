@@ -99,7 +99,7 @@ def _set_run_mode(attrs: Attrs, option: str) -> Changes:
         return [
             {
                 "_feeding_until": until, "_feeding_seen": False, "_feeding_missed": False,
-                "_countdown_before": _countdown(attrs),
+                "_countdown_before": _countdown(attrs), "_feeding_seconds": duration * 300,
             },
             {"Mode_Run": mode},
         ]
@@ -111,8 +111,12 @@ def _countdown(attrs: Attrs) -> str:
 
 
 def _feeding_is_over(attrs: Attrs) -> bool:
-    """The time of a feeding started here has passed, with room for one more answer about the time left."""
-    return 0 < attrs.get("_feeding_until", 0) <= dt_util.utcnow().timestamp() - 45
+    """The time of a feeding started here has passed, with room for one more answer about the time left.
+
+    Or more time is left than the feeding lasts: the clock of Home Assistant was set back.
+    """
+    until, now = attrs.get("_feeding_until", 0), dt_util.utcnow().timestamp()
+    return 0 < until <= now - 45 or until > now + attrs.get("_feeding_seconds", 72 * 300)
 
 
 def _poll(attrs: Attrs) -> dict[str, Any] | None:

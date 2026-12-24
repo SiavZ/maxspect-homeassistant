@@ -69,7 +69,8 @@ def set_mode(attrs: Attrs, mode: int) -> Changes:
     if mode == MODE_FEED:
         changes["_feeding_until"] = now + attrs["Time_Feed"] * 60 + _FEEDING_GRACE
         changes["_feeding_minutes"] = attrs["Time_Feed"]
-        changes["_countdown_before"] = attrs.get("Countdown_Feed", b"").hex()
+        # None: the countdown shown here and the one the cloud still has can be two different old ones.
+        changes["_countdown_before"] = ""
     elif until:
         changes["_feeding_until"] = 0
     return changes

@@ -299,7 +299,7 @@ def test_feeding_ends(at) -> None:
     assert end == {
         "_feeding_until": datetime(2026, 12, 22, 12, 15, tzinfo=UTC).timestamp(), "_feeding_seen": False,
         "_feeding_missed": False,
-        "_countdown_before": "00000500",
+        "_countdown_before": "00000500", "_feeding_seconds": 900,
     }
     assert json.loads(json.dumps(end)) == end
     feeding = NORMAL | end | start
@@ -324,6 +324,25 @@ def test_feeding_ends(at) -> None:
     # Somebody ended it and started a water change, or turned the tank off
     for mode in (None, 0, 1, 2):
         assert "Mode_Run" not in (poll(feeding | {"Mode_Run": mode}) or {})
+
+
+def test_feeding_ends_after_the_clock_was_set_back(at) -> None:
+    """More time left than the feeding lasts: from then on the countdown of the tank decides."""
+    end, start = find("run_mode").write(NORMAL, "Feeding")
+    feeding = NORMAL | end | start | {"_feeding_seen": True}
+    ask = {"Countdown_Feed": ASK}
+    at(45)
+    assert poll(feeding | {"Countdown_Feed": bytes([0, 0, 9, 15])}) == ask
+    at(45 - 3 * 3600)
+    assert poll(feeding | {"Countdown_Feed": bytes([0, 0, 9, 15])}) == ask | {"_countdown_before": "0000090f"}
+    for left in (bytes([0, 0, 1, 30]), None):
+        assert poll(feeding | {"Countdown_Feed": left}) == {"Mode_Run": 0}
+    # A feeding stored by an older version has no duration: the longest one that a tank can have counts
+    old = {name: value for name, value in feeding.items() if name != "_feeding_seconds"}
+    at(45 - 5 * 3600)
+    assert poll(old | {"Countdown_Feed": bytes([0, 0, 1, 30])}) == ask
+    at(45 - 7 * 3600)
+    assert poll(old | {"Countdown_Feed": bytes([0, 0, 1, 30])}) == {"Mode_Run": 0}
 
 
 def test_feeding_started_on_the_phone_is_left_alone(at) -> None:

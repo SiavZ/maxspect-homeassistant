@@ -1,6 +1,6 @@
 # Review rounds
 
-The record of the work is in [README.md](README.md). This file lists the reviews, the findings that were declined, and the open dispute.
+The record of the work is in [README.md](README.md). This file lists the reviews, the findings that were declined, and one dispute.
 
 **Words**
 
@@ -10,9 +10,9 @@ The record of the work is in [README.md](README.md). This file lists the reviews
 - **B/S/N** is the number of blockers, shoulds and nits. "Not recorded" means that no file states it.
 - The orchestrator checked the findings in the code and decided on each: accepted, declined, or kept as a limit.
 
-**Who reviewed.** The research rounds, `outside-r7` to `r9`, `pump-b10`, `pump-b11` and all rounds on 2470ad6 were done by reviewers with Opus 5.6. The `astra` rounds were done by Astra (gpt-6.3-astra). For the other rounds the model is not recorded. The rounds from `c20-b1` to `gyre-b3` were done by fresh Claude reviewers.
+**Who reviewed.** The research rounds, `outside-r7` to `r10`, `pump-b10`, `pump-b11` and all rounds on 2470ad6 and d889648 were done by reviewers with Opus 5.6. The `astra` rounds were done by Astra (gpt-6.3-astra). For the other rounds the model is not recorded. The rounds from `c20-b1` to `gyre-b3` were done by fresh Claude reviewers.
 
-**Names.** gyre and pump = Gyre pump, l165 = L165, mj2 = L260/L265/L290, e8 = E8, lights = all three lights, tg = Aquarium system, c20 = Aquarium 20, cloud = cloud client and setup, core = the shared layer, rest = everything but the pump. A `camp` round is one of several reviews that run at the same time on one commit: `cases` runs a fixed list of hidden cases, `order` compares with the app, `bugs` looks for any fault.
+**Names.** gyre and pump = Gyre pump, l165 = L165, mj2 = L260/L265/L290, e8 = E8, lights = all three lights, tg = Aquarium system, c20 = Aquarium 20, cloud = cloud client and setup, core = the shared layer, rest = everything but the pump, outside = the whole branch, clock = clock sync, docs = documentation. A `camp` round is one of several reviews that run at the same time on one commit: `cases` runs a fixed list of hidden cases, `order` compares with the app, `bugs` looks for any fault.
 
 ## Rounds with a result
 
@@ -84,7 +84,7 @@ These rounds checked the reports in [app/](app/), not code.
 | camp3-cases | Hidden cases | 60348e7 | 0/0/2 | Both declined |
 | camp3-bugs | Any fault | 60348e7 | 0/2/2 | 1 declined, rest fixed |
 | camp3-order | Comparison with the app | 60348e7 | 0/0/0 | Clean |
-| pump-b7 | Gyre pump | 60348e7 | 0/2/4 | The 4 nits declined. The shoulds and a fifth remark fixed |
+| pump-b7 | Gyre pump | 60348e7 | 0/2/5 | 4 nits declined. The shoulds and the fifth nit fixed |
 | astra-r4 | Whole branch | 60348e7 | 7/2/1 | All accepted, one limit kept |
 | camp4-cases | Hidden cases | 8032c75 | 0/0/1 | Verdict clean, the one remark declined |
 | camp4-bugs | Any fault | 8032c75 | 0/1/2 | 1 declined, rest fixed |
@@ -111,14 +111,26 @@ These rounds checked the reports in [app/](app/), not code.
 | pump-b12c | Gyre pump: what can start it | 2470ad6 | 0/1/3 | The should fixed, 1 kept as a limit, 1 without a change, 1 declined |
 | pump-b12d | Gyre pump: refusals and settings | 2470ad6 | 0/0/2 | Both kept as limits |
 | pump-b12e | Gyre pump: timing, deliberate breaks | 2470ad6 | 0/0/3 | 1 fixed (tests), 2 without a change |
+| outside-r10 | Whole branch | d889648 | 0/0/2 | Both fixed. One is the same as `docs-b13a` F3, the other a text |
+| camp7-order | Comparison with the app | d889648 | 0/0/1 | Verdict clean, the nit fixed (a README line) |
+| camp7-cases-lights | Hidden cases, lights | d889648 | 0/0/0 | Clean |
+| camp7-cases-aqua | Hidden cases, aquariums | d889648 | 0/0/2 | 1 declined, 1 fixed (feeding after the clock was set back) |
+| camp7-cases-gyre | Hidden cases, Gyre pump | d889648 | 0/0/1 | Fixed (model sensor) |
+| camp7-bugs-life | Start, reload, stop, long run | d889648 | 0/0/1 | Fixed (a connection left open). Two remarks are now [follow-ups](README.md#7-not-checked-and-still-owed) |
+| camp7-bugs-cross | Faults across products | d889648 | 0/0/1 | Fixed, the same as `camp7-cases-aqua` N2 |
+| pump-b13a | Gyre pump: newer and older values | d889648 | 0/0/1 | Verdict clean, the nit fixed (tests). The [disputed](#disputed) ruling upheld |
+| pump-b13b | Gyre pump: feeding timer, known run mode | d889648 | 0/2/3 | All fixed |
+| clock-b13 | Clock sync | d889648 | 0/0/1 | Fixed (a test) |
+| docs-b13a | Documentation against the code | d889648 | 0/5/6 | All fixed, one of them in the code, the others in the texts |
+| docs-b13b | App reports, private data | d889648 | 0/0/3 | 2 fixed (texts), 1 left to the owner |
 
-These are 79 rounds. The 74 rounds with a recorded severity have 62 blockers, 130 shoulds and 179 nits, 371 findings in all. For the other five the files give only 13 findings in three rounds, and no number for `core-b2` and `tg-b2`.
+These are 91 rounds. The 86 rounds with a recorded severity have 62 blockers, 137 shoulds and 202 nits, 401 findings in all. For the other five the files give only 13 findings in three rounds, and no number for `core-b2` and `tg-b2`.
 
-**Void attempts: 26, not in the tables.** 10 delegated tasks never started, the last of them `astra-r9`. 6 reviewers could not work because their tools were refused. 5 were stopped before they wrote a report (`pump-b4` and `rest-b4` twice each, `pump-b12` once). 4 stopped at the weekly limit of an account. 1 (`astra-r6`) was stopped before it began.
+**Void attempts: at least 28, not in the tables.** 12 delegated tasks never started, among them the first tries of `outside-r7` and `pump-b10`, and `astra-r9`. 6 reviewers could not work because their tools were refused. 5 were stopped before they wrote a report (`pump-b4` and `rest-b4` twice each, `pump-b12` once). 4 stopped at the weekly limit of an account. 1 (`astra-r6`) was stopped before it began.
 
 ## Declined findings
 
-53 findings were declined in whole and 5 in part. Two of the 53 are the same finding (`camp3-cases` N1 and `pump-b7` N1).
+54 findings were declined in whole and 5 in part. Two of the 54 are the same finding (`camp3-cases` N1 and `pump-b7` N1).
 
 | Round | Finding | What it was | Why it was declined |
 |---|---|---|---|
@@ -153,7 +165,7 @@ These are 79 rounds. The 74 rounds with a recorded severity have 62 blockers, 13
 | lights-b4 | B4-5 | "Turn on" changes the mode of a lamp in modes 4 to 9 | A state that no lamp is known to reach |
 | gyre-b2 | G5, in part | After a reconnect a pump that says nothing gets no LAN write | Power on goes out at once. For the rest: starting a pump that is off without knowing it is the greater risk |
 | pump-b4 | N3 | A missing test | Another test file already notices the fault |
-| rest-b4 | N2 | The example of `preview_light` has 6 values, the E8 needs 8 | One example cannot fit both. The text of the field says 6 or 8 |
+| rest-b4 | N2 | The example of `preview_light` has 6 values, the E8 needs 8 | One example cannot fit both. The text of the field says 6 or 8. After `docs-b13a` N6 the README says it too |
 | rest-b4 | N3 | A new feeding on the phone within one poll of our end can be ended | The accepted rest risk of one 30 s poll |
 | camp1-bugs | N2 | The stop of the L165 moonlight preview is sent only once | As in the app. Only the look of the moonlight is affected, and the failure is in the log |
 | camp1-bugs | N3 | An unknown pump model code would raise an error | Not reachable: such values are dropped before |
@@ -177,17 +189,21 @@ These are 79 rounds. The 74 rounds with a recorded severity have 62 blockers, 13
 | camp6-cases-lights | N1 | A fraction such as 3.7 in a light action is cut to 3 | Home Assistant's own whole-number fields do the same. The value is always inside the range |
 | camp6-cases-aqua | N1 | A feeding started here and replaced on the phone by a longer one ends 35 to 60 s before the phone's end | A smaller margin risks that nobody ends the feeding. Pumps that start a minute early are the safe side |
 | camp6-cases-gyre | N2 | `set_gyre_schedule` with 08:00:30 writes 08:00 | A slot has no seconds, and a refusal would help nobody |
-| camp6-bugs-life | N2 | No lock around `async_connect` | See [Disputed](#disputed) |
+| camp6-bugs-life | N2 | No lock around `async_connect` | Disputed, and upheld by `pump-b13a`. See [Disputed](#disputed) |
 | pump-b12b | B4 | After some LAN writes a run mode or a feeding duration wrongly counts as told by the pump | No off or feeding is hidden, and a report is asked for every 60 s. The reviewer: "Not worth a change alone." |
 | pump-b12c | N3 | An off or a feeding that the cloud has only in its telemetry does not stop a write | After each power on the telemetry in the cloud is the older value. Letting it win would refuse writes for minutes |
+| camp7-cases-aqua | N1 | `nan` as a temperature alarm of the Aquarium system ends in a raw ValueError | Only a hand-written action call gets there. Nothing is sent, and an error is shown either way |
 
-Three more nits of the last round were accepted as true but changed nothing, because an earlier ruling already covers them: `pump-b12c` N2 (power on can end a feeding that is not shown), `pump-b12e` N1 (power on waits for the cloud) and `pump-b12e` N2 (15 minutes without a login after a refused password). They are in the [known limits](README.md#5-known-limits).
+Three more nits of the round on 2470ad6 were accepted as true but changed nothing, because an earlier ruling already covers them: `pump-b12c` N2 (power on can end a feeding that is not shown), `pump-b12e` N1 (power on waits for the cloud) and `pump-b12e` N2 (15 minutes without a login after a refused password). They are in the [known limits](README.md#5-known-limits).
+
+One nit of the round on d889648 changed nothing: `docs-b13b` N3 (the record has notes about the accounts of the reviewers; no account is named). The owner decides about it.
 
 ## Disputed
 
-**`camp6-bugs-life` N2: `async_connect` in `api.py` has no lock.** A write that starts while the 30 s poll opens a new connection to the pump can fail with "Connection to the pump was lost." The orchestrator declined it. A reviewer of the next round is to uphold or reject that ruling, because it touches power off.
+**`camp6-bugs-life` N2: `async_connect` in `api.py` has no lock.** A write that starts while the 30 s poll opens a new connection to the pump can fail over the LAN ("Connection to the pump was lost." in the log). It then goes through the cloud, and without a cloud login an error is shown. The orchestrator declined it. Because it touches power off, a reviewer of the next round (`pump-b13a`) was asked to uphold or reject that ruling, and upheld it.
 
 - **For the ruling (orchestrator).** The same race is on main. The window is only the time to open the connection, the error is shown, a second press worked 3 of 3 times, and with a cloud login the power off goes through the cloud. A lock would make a power off wait for the poll's attempt, up to 10 s.
 - **Against it (reviewer).** On main the failed power off had still reached the pump at 4 of 5 moments tried, here at none. So for an owner without a cloud login, one press of off in that window does less than on main.
+- **Measured (`pump-b13a`).** One press of off at 19 moments around the window, against three kinds of pretend pump. Without a cloud login it reached the pump 8, 9 and 8 times here, and 7, 9 and 14 times on main. With a cloud login 19 of 19 on both. An off that was not sent was never shown as done, and a second press worked every time. The finding stays declined and is a [known limit](README.md#5-known-limits).
 
 Later rounds are added below.

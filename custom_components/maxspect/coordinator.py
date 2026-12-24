@@ -431,6 +431,8 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         started = time.monotonic()
         told_before = self._told_mode
         lan_failed = False
+        if mode == MODE_FEED:
+            self._pushed_at.pop("Countdown_Feed", None)  # the pump keeps the one of the last feeding
         if self.config_entry.options.get("local_control", DEFAULT_LOCAL_CONTROL):
             self._local_pending_mode = mode
             try:
@@ -499,6 +501,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         if not (lan_failed and self.client.write_sent and mode == mode_now() == MODE_FEED):
             await self._ensure_cloud_ready()
             check()
+            self.client.expect_models(changes)  # before the request: the pump can report sooner than the cloud answers
             try:
                 if only_mode:
                     await self.cloud.async_set_mode(mode, did=self._cloud_did, check=check)
@@ -513,7 +516,6 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             # The pump took the command from the cloud, so the duration that the cloud has is not an old one.
             self._take_cloud_status({"Time_Feed": status["Time_Feed"]}, started, age)
         self._remember_settings({name: value for name, value in wire.items() if name == "Time_Feed"}, fresh=False)
-        self.client.expect_models(changes)
         state = self.client.state
         # What the pump reported meanwhile counts already.
         during = {name: state.generic_attrs.get(name) for name in changes if self._pushed_at.get(name, -1) >= started}
@@ -523,7 +525,10 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         when, told_mode = self._told_mode
         if mode is not None and when >= started and self._mode_counts(told_mode, mode):
             told.add("Mode")
-        if not lan_failed and mode is not None and status.get("Mode") == self.client.live_mode == mode:
+        if (
+            not lan_failed and mode is not None and "Mode" not in self._unreported
+            and status.get("Mode") == self.client.live_mode == mode
+        ):
             told.add("Mode")  # the open LAN connection told this mode before, and a pump need not repeat it
         self._unreported.update(changes.keys() - told)
         if "Mode" in told:
@@ -791,10 +796,12 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                 name for name in self._unreported
                 if name != "Mode" or self._pushed_at.get("Mode", -1) <= self._mode_sent_at
             }
-        if self._memory.get("_feeding_until") and self._pushed_at.get("Countdown_Feed", -1) > self._mode_sent_at:
+        if self._memory.get("_feeding_until") and "Countdown_Feed" in self._pushed_at:
             # The end of the feeding started here follows the countdown that the pump told during it. The cloud
             # can still have the one of an earlier feeding, in a copy that is new otherwise.
             newer.add("Countdown_Feed")
+            if everything:
+                state.generic_attrs.pop("Countdown_Feed", None)  # without the LAN it would stand still
         if "Mode" in newer:
             newer.add("Bak24")  # it has a mode too
         attrs = self.client.apply_attributes({key: value for key, value in attrs.items() if key not in newer})
@@ -836,6 +843,9 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         self.saved_settings = saved.get("settings", {})
         self.settings_received = saved.get("received", {})
         self._memory = saved.get("memory", {})
+        if self.device_type == DEVICE_TYPE_GYRE:
+            # As after a feeding start: the first countdown that comes can be an old one of the cloud.
+            self._memory.pop("_countdown_before", None)
         self._unreported.update(self.client.apply_attributes(self.saved_settings))
 
     def _stored(self) -> dict[str, Any]:
@@ -914,6 +924,10 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                 _LOGGER.warning("Program refresh failed: %s", err)
                 self.async_set_updated_data(self.client.state)
                 raise UpdateFailed(f"Program refresh failed: {err}") from err
+            finally:
+                # It may have connected after the unload: do not leave that connection open.
+                if self._shutdown_requested:
+                    await self.client.async_disconnect()
             self.async_set_updated_data(self.client.state)
 
     async def async_set_power(self, on: bool) -> None:

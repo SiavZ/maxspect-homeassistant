@@ -845,6 +845,23 @@ async def test_clock_is_sent_again_after_the_clock_of_home_assistant_was_set(has
 
 
 @pytest.mark.parametrize("product", [CLOCK_PRODUCT])
+@pytest.mark.parametrize(("moved", "sent"), [(59, 0), (-59, 0), (61, 1), (-61, 1)])
+@pytest.mark.parametrize("error", [None, GizwitsCloudError("busy")])
+async def test_which_jumps_of_the_clock_count(hass, cloud, freezer, moved, sent, error) -> None:
+    """A minute or more, forward or back. A refused write is not sent again at the next poll."""
+    coordinator = await _setup(hass)
+    cloud.async_set_attrs.reset_mock()
+    cloud.async_set_attrs.side_effect = error
+    freezer.tick(timedelta(minutes=5))  # both clocks: time that just passed is no jump
+    await _poll(hass, coordinator, cloud)
+    assert _sent(cloud) == []
+    coordinator._clock_step -= moved
+    await _poll(hass, coordinator, cloud)
+    await _poll(hass, coordinator, cloud)
+    assert len(_sent(cloud)) == sent
+
+
+@pytest.mark.parametrize("product", [CLOCK_PRODUCT])
 async def test_clock_sync_failure_and_option(hass, cloud, freezer) -> None:
     cloud.async_set_attrs.side_effect = GizwitsCloudError("busy")
     coordinator = await _setup(hass)

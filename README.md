@@ -36,8 +36,10 @@ Maxspect Gyre pumps and LED fixtures use the **Gizwits IoT platform**.
 Older versions reversed the action bytes: their nominal reads used `0x11`,
 which is actually a **write**. A live test reproduced a physical change from
 XF330CE to XF350CE during that sequence. The corrected client uses **`0x12`
-for reads, `0x11` for deliberate mode writes, and `0x13` for read responses**.
-See the
+for reads, `0x11` for deliberate writes, and `0x13` for read responses**. Over
+the LAN the client writes the mode, the feeding duration, the pump models, the
+cleaning reminder, the clock, the flow, the schedule and the factory reset, and
+nothing else. See the
 [captured protocol evidence](MAXSPECT_PROTOCOL.MD#104-physical-pump-profile-change-during-current-lan-read-sequence-2026-10-02).
 
 LAN is the default for monitoring and controls. The client keeps one
@@ -136,6 +138,8 @@ made-up data, so please read [First test on a real device](#first-test-on-a-real
 - Groups, rooms, names, themes, account pages and Wi-Fi setup.
 - Firmware updates, restarting a device and its password lock.
 - LAN control of anything but the Gyre pump and the ICV6 devices.
+- The app's alarm messages on the phone. Make an automation on the problem
+  sensors instead.
 - Trying a value before saving it: the fan speed of the E8, the custom colors of
   the Aquarium 20 and the brightness of all channels in mode Manual (E8 and
   L260/L290). Home Assistant stores the value at once.
@@ -265,7 +269,7 @@ target:
 data:
   points:
     - {time: "09:00", level: 0}
-    - {time: "12:00", values: [80, 100, 100, 40, 30, 20]}
+    - {time: "12:00", values: [80, 100, 100, 40, 30, 20]}   # the E8 takes 8 values
     - {time: "20:00", level: 0}
 ```
 
@@ -294,7 +298,7 @@ data: {season: Summer, region: Bali}
 action: maxspect.preview_light   # set_photo_light takes the same values
 target:
   entity_id: switch.maxspect_reef_light
-data: {values: [80, 100, 100, 40, 30, 20]}
+data: {values: [80, 100, 100, 40, 30, 20]}   # the E8 takes 8 values
 ```
 
 ```yaml
@@ -361,11 +365,26 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
   needs "Enable polling for updates" switched on. If the Gyre cannot be reached
   at that moment, Home Assistant tries again every minute for 10 minutes. After
   that, press *Resume pumps*. Do the same if Home Assistant was restarted during
-  a feeding while it could not reach the pump: it may not end that feeding.
+  a feeding while it could not reach the pump: it may not end that feeding. If it
+  shows the pump as off, turn the pump on instead.
+- **Feeding while the LAN connection to the Gyre is lost.** If the pump told its
+  countdown over the LAN during this feeding, the planned end stays, and *Feeding
+  time remaining* shows unknown until the pump tells a countdown there again. If
+  it told none, the feeding ends 15 seconds after its set duration, or by the
+  countdown in the cloud once that changes.
 - **Gyre without a LAN connection: turning on and resuming are both refused?**
   The pump told one thing over the LAN and the cloud still has an older state.
-  It ends when the pump reports again, within a few minutes. To end it at once,
-  call the action `switch.turn_off` for the power switch, then turn the pump on.
+  It ends when the pump reports again, within a few minutes. To try it sooner,
+  call the action `switch.turn_off` for the power switch and turn the pump on
+  within a few seconds: after 8 seconds the old state in the cloud can count
+  again. If that is refused too, wait for the pump's next report, or reload the
+  integration and use what fits the state it then shows, *Resume pumps* or the
+  power switch.
+- **Aquarium 20, power.** *Power* sends 1 for on and 0 for off, as the app does.
+  The version before this one sent the reverse. The vendor's own description of
+  the value says the opposite of the app, and nobody has checked it on a real
+  tank. If the switch works the wrong way round, [open an issue](../../issues) and
+  use the app until it is fixed.
 - **Aquarium 20.** After turning the circulation pump on again, check that the
   water moves. The direction of its power switch comes from the app and has not
   been checked on a real tank. The light must stay on for at least 4 hours, also
