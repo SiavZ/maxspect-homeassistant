@@ -126,8 +126,8 @@ made-up data, so please read [First test on a real device](#first-test-on-a-real
 |---|---|
 | Gyre XF330CE / XF350CE | Power, run mode, wave pattern and speed per pump, feeding and its duration, pump models, cleaning reminder, clock, factory reset (off by default), schedules |
 | LED L165 | Power, mode, 6 channels, color temperature mode, moonlight with lunar cycle, acclimation, schedule, demo and preview, temperature warning |
-| LED L260 / L265 / L290 | Power, mode, 6 channels, color temperature level, moonlight with lunar cycle, acclimation, photo light, schedule, demo and preview, key sound |
-| LED E8 | Power, mode, 8 channels, color temperature level, mood light, moon cycle, auto programmes (cloud pattern, power saving, acclimation), photo light, schedule, demo and preview, fan speed |
+| LED L260 / L265 / L290 | Power, mode, 6 channels, color temperature level, moonlight with lunar cycle, acclimation, photo light, schedule, demo and preview, key sound, identify |
+| LED E8 | Power, mode, 8 channels, color temperature level, mood light with auto on/off, moon cycle, auto programmes (cloud pattern, power saving, acclimation), photo light, schedule, demo and preview, fan speed, key sound, flip up turn off, identify |
 | Aquarium 20 | Power, light with its mode, colors and times, night light, circulation pump, night mode, heater, probes and their correction, alarms, child lock |
 | Aquarium system | Run mode (normal, off, water change, feeding), main pump, skimmer, Gyre flow pumps, presets, refugium light, temperature and water level alarms, child lock |
 
@@ -135,7 +135,9 @@ made-up data, so please read [First test on a real device](#first-test-on-a-real
 
 - Saved presets, sharing by QR code and profiles. They live on Maxspect's own
   server. Use scenes, scripts and the actions below.
-- Groups, rooms, names, themes, account pages and Wi-Fi setup.
+- Groups, rooms, names, themes, account pages and Wi-Fi setup. Also the
+  function tips, the warranty activation and sharing a device with another
+  account.
 - Firmware updates, restarting a device and its password lock.
 - LAN control of anything but the Gyre pump and the ICV6 devices.
 - The app's alarm messages on the phone. Make an automation on the problem
@@ -372,18 +374,33 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
 - **Feeding while the LAN connection to the Gyre is lost.** In a feeding started
   from Home Assistant, *Feeding time remaining* shows only a countdown that the
   pump tells over the LAN during it. Without one it shows unknown, because the
-  countdown in the cloud can be the one of an earlier feeding. The end: if the
-  pump told its countdown over the LAN during this feeding, the planned end
-  stays. If it told none, the feeding ends 15 seconds after its set duration, or
-  by the countdown in the cloud once that changes.
+  countdown in the cloud can be the one of an earlier feeding. In a feeding
+  started on the phone, or one that Home Assistant no longer ends itself, it
+  shows the countdown in the cloud while the LAN is away. That can be an old one
+  that stands still: look in the app. The end: if the pump told its countdown
+  over the LAN during this feeding, the planned end stays. If it told none, the
+  feeding ends 15 seconds after its set duration, or by the countdown in the
+  cloud once that changes.
 - **Clock of Home Assistant set during a feeding, or its computer asleep.**
-  Aquarium system: set forward, or set back by more than the feeding has run,
-  the feeding ends up to a minute early, or at the next poll while the tank has
-  told no countdown. Set back by less, it ends that much later. Gyre: set back
-  in the last seconds of a feeding, it ends that much later. Set forward to more
-  than 10 minutes after the end of the feeding, or asleep until then, Home
-  Assistant does not end the feeding any more. To end a feeding yourself, press
-  *Resume pumps*, or set the run mode of the Aquarium system to *Normal*.
+  To end a feeding yourself, press *Resume pumps*, or set the run mode of the
+  Aquarium system to *Normal*.
+  - Aquarium system: set back by less than the feeding has run, the feeding ends
+    that much later. Set back by more, the tank's own countdown decides from the
+    next poll on. Set forward, it decides from the poll at which the clock
+    passes the planned end. The feeding then ends up to a minute early, or at
+    the first poll at which the tank has not answered with a new countdown,
+    which can be much earlier. The pumps then start. Set forward past the end in
+    the first half minute of a feeding, before the tank showed it, Home
+    Assistant may not end that feeding at all. A sleep only delays the end: it
+    comes with the first or second poll after the computer wakes.
+  - Gyre: the end follows the countdown that the pump tells. If it tells a new
+    one after the change, only two things matter: a clock set back in the last
+    seconds ends the feeding that much later, and after a clock set forward to
+    more than 10 minutes after the end Home Assistant does not end it any more.
+    If it tells none, for example because the LAN is lost, the moment does not
+    matter: a clock set back, or a sleep of up to 10 minutes, ends the feeding
+    that much later, and after a clock set forward by more than 10 minutes, or
+    a sleep that long, Home Assistant does not end it.
 - **Gyre without a LAN connection: turning on and resuming are both refused?**
   The pump told one thing over the LAN and the cloud still has an older state.
   It ends when the pump reports again, within a few minutes. To try it sooner,
@@ -410,8 +427,8 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
 - **Turning off a whole area while the demo or a preview of a light runs** can
   end with the error "Stop it first" for that light, because its other switches
   are refused then. The light still goes off, but a script stops at that step.
-  Stop the demo first, or turn off only the light's *Power*.
-- **L165.** The app has no off button for this light. *Power* uses the off mode
+  Stop the demo first, or turn off only the switch *Light*.
+- **L165.** The app has no off button for this light. *Light* uses the off mode
   from the light's own list of modes, which has not been checked on a real light.
   Opening the light in the app while it is off sets it to mode Manual.
 

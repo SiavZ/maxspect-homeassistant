@@ -87,15 +87,15 @@ The code for the ICV6 controller was not touched.
 
 | What | Count |
 |---|---|
-| Rounds with a result | 102 |
+| Rounds with a result | 113 |
 | Attempts without a result | At least 28 |
-| Blockers / shoulds / nits | 62 / 139 / 218 |
-| Findings declined | 56 in whole, 6 in part |
-| Findings fixed | About 355. No file counts them: this is a subtraction, and it includes findings solved by a text or kept as a limit |
+| Blockers / shoulds / nits | 62 / 141 / 230 |
+| Findings declined | 57 in whole, 7 in part |
+| Findings fixed | About 365. No file counts them: this is a subtraction, and it includes findings solved by a text or kept as a limit |
 
 The severity count leaves out five early rounds whose severity was not recorded. [reviews.md](reviews.md) has the list and says what the words mean.
 
-13 of the 102 rounds checked the reports about the app, before any code was written. 5 were done by Astra (gpt-6.3-astra). The hidden cases of the `camp` rounds are kept outside the project, so that later reviewers can use them again.
+13 of the 113 rounds checked the reports about the app, before any code was written. 5 were done by Astra (gpt-6.3-astra). The hidden cases of the `camp` rounds are kept outside the project, so that later reviewers can use them again.
 
 **Tests**
 
@@ -105,11 +105,12 @@ The severity count leaves out five early rounds whose severity was not recorded.
 | 2470ad6 | 1933 passed |
 | d889648, with the fixes of the round on 2470ad6 | 1948 passed |
 | 968833a, with the fixes of the closing round on d889648 | 1971 passed |
-| The commit after 968833a, with the fixes of the round on it | 1986 passed |
+| 2321688, with the fixes of the round on 968833a | 1986 passed |
+| The commit after 2321688, with the texts and tests of the round on it | 1987 passed |
 
 The suite runs on Python 3.12 with Home Assistant 2024.12.5 and on Python 3.14 with Home Assistant 2026.10.0b0.
 
-**Deliberate breaks.** Each fix of the seven fix rounds up to 2470ad6 was undone once. A test noticed 176 of 208 at once (both sums were added up for this file). For the others a test was added, or the code made no difference. For the fixes of the round on 2470ad6, the first run had 22 breaks and the tests missed 3. One test did not really change the time zone, one check of a test was too weak, and one condition in the code was not needed. The test and the check were corrected and the condition was removed. In the second run the tests noticed all 22. For the closing round on d889648 there were 28 breaks: each fix undone once, and the breaks that its reviewers had found unnoticed. The tests noticed all 28 in the first run. For the round on 968833a there were 19 breaks of the same two kinds. The first run missed 2: one new test checked nothing, because the pause it waited with was replaced by its own patch, and a countdown from the cloud during a feeding started on the phone had no test. Both were corrected, and the tests then noticed all 19.
+**Deliberate breaks.** Each fix of the seven fix rounds up to 2470ad6 was undone once. A test noticed 176 of 208 at once (both sums were added up for this file). For the others a test was added, or the code made no difference. For the fixes of the round on 2470ad6, the first run had 22 breaks and the tests missed 3. One test did not really change the time zone, one check of a test was too weak, and one condition in the code was not needed. The test and the check were corrected and the condition was removed. In the second run the tests noticed all 22. For the closing round on d889648 there were 28 breaks: each fix undone once, and the breaks that its reviewers had found unnoticed. The tests noticed all 28 in the first run. For the round on 968833a there were 19 breaks of the same two kinds. The first run missed 2: one new test checked nothing, because the pause it waited with was replaced by its own patch, and a countdown from the cloud during a feeding started on the phone had no test. Both were corrected, and the tests then noticed all 19. The round on 2321688 changed no code, so there was no fix to undo. Its reviewers broke the lines of the round before in 34 more ways, and no test noticed 9 of them. Three of the 9 gave a wrong result: two got a test each, and the tests notice both now; the third was declined (`pump-b15b` N1). The other 6 gave no wrong result.
 
 **The round on commit 2470ad6**
 
@@ -139,7 +140,19 @@ The suite runs on Python 3.12 with Home Assistant 2024.12.5 and on Python 3.14 w
 - Both are fixed in the commit after 968833a, together with two regressions of the round before that were nits: a feeding of the Aquarium system that was given up when the clock was set back before its first poll, and a refresh that cut the LAN connection under a write during an unload.
 - Declined, kept as a limit or noted as a follow-up: `pump-b14b` N2, `camp8-bugs-cross` N1 and N2, `camp8-cases-gyre` N1, see [reviews.md](reviews.md#declined-findings).
 - `outside-r11` compared with the app's code what the round before had left open: `adjust_schedule` in about 120,000 random cases, `adjust_brightness`, the mood light, the moonlight, the single writes, and every custom day of the E8 in steps of 5 minutes.
-- Because this round had shoulds too, the loop has not ended: one more closing round follows on the new commit.
+- Because this round had shoulds too, one more round followed on the new commit, 2321688.
+
+**The round on commit 2321688**
+
+- Eleven reviewers, split as in the round before. Five had one area each: the sensor *Feeding time remaining* and the cloud's copy during a feeding of the pump; a request that outlives the unload; the feeding of the Aquarium system and the clock; the documentation; and the whole branch. Six did the hidden cases, the comparison with the app and the search for any fault again.
+- Result: 0 blockers, 2 shoulds, 12 nits. Five of the eleven reports were clean.
+- The fixes of the round before hold. The reviewer of each changed part ran its cases on 968833a and on 2321688 and confirmed the fix.
+- The two shoulds are limits that the texts did not name, or named too small. Both behave the same on 968833a. The text about a clock change or a sleep during a feeding of the pump was true only while the pump keeps telling its countdown (`docs-b15` F1). And no text said that *Feeding time remaining* shows the cloud's countdown in a feeding started on the phone while the LAN is away (`pump-b15a` F1).
+- Ruling: no code was changed after this round. The texts were corrected in README.md, DEV.md, MAXSPECT_PROTOCOL.MD and in section 5 here. Two tests were added. Three changes to the code that would make a limit smaller are named in [section 7](#7-not-checked-and-still-owed), for the owner to choose.
+- The reasons for texts and not code. Each of these cases needs a clock of Home Assistant that is set by minutes during a feeding, a computer that sleeps during one, or a feeding started on the phone while the LAN to the pump is down. The way out is the same each time and is written down. And the code around the end of a feeding had a finding in each of the three rounds before this one.
+- Declined: `pump-b15b` N1. Kept as a limit or a note: `tg-b15` N1, `outside-r12` N1, `pump-b15a` N2, see [reviews.md](reviews.md#declined-findings).
+- `outside-r12` proved the open idea of its round before (the nit above), ran 3,888 orders of mode presses without a wrong end state, and compared the stretch of an E8 schedule with its own port of the app's code in 100,000 random cases: the only differences are the two written ones (the day ends at 23:55 here, and some results are refused here).
+- The code is the one that these eleven reviewers read: nothing under `custom_components` changed after 2321688. The corrected texts and the two new tests have not been read by a reviewer yet.
 
 ## 5. Known limits
 
@@ -153,6 +166,7 @@ Each line says what you see, then the way out.
 - **Power on when the state is not known** is sent. It can end a feeding that Home Assistant does not show.
 - **"Changed somewhere else"** is not always the exact reason for a refusal. If it comes every time, *Refresh schedule and settings* can help.
 - **Power off while a new connection to the pump opens** can fail if the cloud cannot be used either. An error is shown. Press it again.
+- **Three quick mode changes through the cloud.** The mode before the last can show for about a second, until the pump's last report corrects it.
 - **Wrong address.** Home Assistant cannot check that the address belongs to the chosen pump. With more than one pump on the account, setup always shows the choice. Check it there.
 
 ### Gyre pump: LAN is down, only the cloud answers
@@ -178,16 +192,18 @@ Each line says what you see, then the way out.
 - **Slow cloud.** If the cloud shows the old mode for more than 30 s after the start, the timer is dropped. Press *Resume pumps*.
 - **LAN lost after the pump told a countdown there.** The countdown and the feeding duration of the cloud are not used, because they can be old ones. The planned end stays.
 - **LAN down since the start.** The end follows the countdown in the cloud once the 30 s polls show that it changes. Otherwise it is the feeding duration plus 15 s.
-- **Feeding time remaining without the LAN.** In a feeding started from Home Assistant it shows only a countdown that the pump told over the LAN during it, and unknown without one. So it is also unknown when the cloud's countdown would be right.
-- **Clock of Home Assistant set forward, or its computer asleep, during a feeding.** More than 10 minutes after the end of the feeding the timer is dropped, and Home Assistant does not end the feeding. Press *Resume pumps*. A clock set back in the last seconds of a feeding ends it that much later.
+- **Feeding time remaining without the LAN.** In a feeding started from Home Assistant it shows only a countdown that the pump told over the LAN during it, and unknown without one. So it is also unknown when the cloud's countdown would be right. In a feeding started on the phone, and in one whose timer Home Assistant has dropped (the limits "Restart" and "Slow cloud" above, and the clock below), it shows the countdown in the cloud while the LAN is away. That can be an old one that stands still: look in the app.
+- **Clock of Home Assistant set, or its computer asleep, during a feeding.** The end follows the countdown that the pump tells. If the pump tells a new one after the change, only two things matter: a clock set back in the last seconds ends the feeding that much later, and after a clock set forward to more than 10 minutes after the end the timer is dropped. If it tells none, for example because the LAN is lost, the moment does not matter: a clock set back, or a sleep of up to 10 minutes, ends the feeding that much later, and after a clock set forward by more than 10 minutes, or a sleep that long, the timer is dropped. A dropped timer means that Home Assistant does not end the feeding. Press *Resume pumps*.
 
 ### Aquarium system
 
 - **A feeding shorter than one 30 s poll** is never seen. The old end time stays until it has passed.
 - **Polling switched off.** Starting a feeding is refused. Switch on "Enable polling for updates".
 - **A longer feeding started on the phone** during a feeding from here ends 35 to 60 s early. The pumps then start early. To avoid it, start feedings from one place only.
-- **Clock of Home Assistant set back during a feeding.** Set back by less than the feeding has run so far, the feeding ends that much later. Set back by more, the tank's own countdown decides from the next poll on: the feeding ends 35 to 60 s early, or at the next poll if the tank tells no countdown. To end it yourself, set the run mode to *Normal*.
-- **Clock of Home Assistant set forward during a feeding.** The feeding ends 35 to 60 s early, or at the next poll while the tank has told no countdown, for example right after the start. The pumps then start. Start the feeding again.
+- **Clock of Home Assistant set back during a feeding.** Set back by less than the feeding has run so far, the feeding ends that much later. Set back by more, the tank's own countdown decides from the next poll on: the feeding ends 35 to 60 s early, or at the first poll at which the tank has not answered with a new countdown, which can be hours early for a long feeding. The pumps then start. To end a feeding yourself, set the run mode to *Normal*.
+- **Clock of Home Assistant set forward during a feeding.** The tank's own countdown decides from the poll at which the clock passes the planned end: the feeding ends 35 to 60 s early, or at the first poll from then on at which the tank has not answered with a new countdown. That is at most as much too early as the clock was set forward. The pumps then start. Start the feeding again.
+- **Clock set forward past the end before the tank showed the feeding.** That is the first half minute, or longer with a slow cloud. The stored end is dropped at the first report, and Home Assistant does not end that feeding. Set the run mode to *Normal*.
+- **Computer asleep during a feeding.** The end only waits: it comes with the first or second poll after the computer wakes.
 
 ### Aquarium 20
 
@@ -228,7 +244,7 @@ Each line says what you see, then the way out.
 
 - **No real device, cloud account or server was used.** The only request to the vendor fetched the public lists of data points. Follow [First test on a real device](../../README.md#first-test-on-a-real-device).
 - **Astra round on the final commit: owed.** The tool that starts it did not start any task that day. All other reviewers of the last rounds were Claude models, so a second kind of model should look before a release.
-- **One more closing round: owed.** The round on 968833a had shoulds, so its fixes need a review on the commit after it.
+- **A reading of the last texts: owed.** The round on 2321688 had two shoulds, both answered in the texts. The corrected texts and two new tests are in the commit after it, and nothing under `custom_components` changed. A reviewer should read those texts against the code once more.
 - **Aquarium 20 power.** Which value means "on" has to be checked on a real tank.
 - **The cloud's times.** The form and meaning of `updated_at` and `Date` come from the vendor's manual. It is not proven that `updated_at` moves with every report of a pump.
 - **Real lamps and tanks.** The bytes match the app's code. Nobody has seen a lamp or tank take them.
@@ -236,6 +252,14 @@ Each line says what you see, then the way out.
 - **CI.** The Python 3.14 job may be red, because the workflow does not pin `habluetooth`. This was not checked on CI.
 - **One refused edit** in a random run of `outside-r7` was not traced. A refusal is the safe side.
 - **Not looked at.** The iOS app, and the ICV6 files, which are the same as on main.
+
+**Changes to the code that would make a limit smaller**
+
+They were not made after the round on 2321688, so that the code stays the one that was reviewed. Each needs its own review.
+
+- Aquarium system (`tg-b15` N1): in `_poll` of [`devices/tg.py`](../../custom_components/maxspect/devices/tg.py), take `over` out of `gone`. A feeding that shows up late after the clock was set past its end is then ended by the tank's countdown. One assertion in `test_end_of_feeding_is_forgotten_after_it_passed` changes. The price: the stored end of a feeding that was never seen is kept for one more poll.
+- Timer of the pump (`docs-b15` F1): let `_plan_follow_up` in [`coordinator.py`](../../custom_components/maxspect/coordinator.py) look at the time of day again every minute, in place of one long wait. A sleep or a clock change in the middle of a feeding then no longer loses the end. Every product uses this function for its own later writes, so each of them has to be checked.
+- Sensor of the pump (`pump-b15a` F1): let `countdown_is_of_this_feeding` also ask `lan_status_available`. *Feeding time remaining* then never shows a countdown from the cloud. The price: it is unknown in every feeding without the LAN, also when the cloud's countdown is right, and `test_countdown_of_the_cloud_is_shown_in_a_feeding_started_on_the_phone` changes.
 
 **Follow-ups outside this work, the same on main**
 
@@ -272,5 +296,5 @@ python3 -m pytest tests/ -v
 ```
 
 - Add each later round and its rulings to [reviews.md](reviews.md), in the same commit as its fixes. Add new limits to section 5 here.
-- Next: one more closing round on the commit after 968833a, the Astra round, then a first test on a real device.
+- Next: a reading of the texts in the commit after 2321688, the Astra round, then a first test on a real device.
 - The branch `feat/apk-parity` is not pushed and not merged. It waits for the owner's decision.

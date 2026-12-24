@@ -1424,6 +1424,7 @@ async def test_old_countdown_in_the_cloud_does_not_end_a_feeding_early(freezer, 
     assert coordinator.attrs["_feeding_until"] == until
     # Without the LAN the time left is not known: the last one that the pump told would stand still
     assert shown.native_value is None
+    assert coordinator.client.state.generic_attrs["Time_Feed"] == 10  # the pump's own stays, the cloud's is old
     coordinator.client._process_push(bytes.fromhex("14002000000000" "000800"))
     await coordinator.async_seed_from_cloud()  # Refresh, with the LAN
     assert shown.native_value == 480
@@ -1439,6 +1440,19 @@ async def test_old_countdown_in_the_cloud_does_not_end_a_feeding_early(freezer, 
     cloud["attr"]["Countdown_Feed"] = "000314"
     await coordinator.async_seed_from_cloud(fallback=True)
     assert shown.native_value == 200
+
+
+async def test_end_of_a_feeding_in_the_cloud_counts_after_the_pump_told_a_countdown(freezer, coordinator, lan):
+    """Only the countdown and the duration of the cloud's copy are left out, not that the feeding is over."""
+    coordinator.client._process_push(bytes.fromhex("14000000080000" "0a"))
+    await coordinator.async_set_mode(2)
+    freezer.tick(1)
+    coordinator.client._process_push(bytes.fromhex("14002000000000" "000a00"))
+    freezer.tick(90)
+    cloud = {"age": 5, "attr": {"Mode": 1, "Countdown_Feed": "000300", "Time_Feed": 5}}
+    coordinator.cloud.async_get_device_status.return_value = cloud
+    await coordinator.async_seed_from_cloud(fallback=True)
+    assert coordinator.client.state.mode == 1 and not coordinator.attrs["_feeding_until"]
 
 
 @pytest.mark.parametrize("through_the_cloud", [True, False])

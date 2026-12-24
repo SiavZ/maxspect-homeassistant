@@ -832,7 +832,7 @@ async_step_manual_device()  → IP + device type dropdown + optional name
 | 0x0093 status request | ✅ Confirmed useless | Only echoes request ID via 0x0094 |
 | Legacy nominal read (0x11) | ⚠️ Unsafe write | Reversed opcode caused malformed writes; never use these as reads |
 | 0x0090 read (0x12) | Implemented/tested offline | Corrected periodic reads; only defined schema bits selected |
-| 0x0090 state notify poll | Implemented | Every 3 s; timestamp alone does not confirm a mode command |
+| 0x0090 state notify poll | Implemented | Every 3 s; a timestamp-only report confirms a mode command only when the pump already reported that mode on this connection |
 | Full settings read | Implemented | Every 60 s; partial responses do not guarantee a fresh schedule |
 | LAN write (0x11) | Confirmed-report protocol | Mode and settings; feeding/resume hardware verification reported in PR #22 |
 | Power ON/OFF via app | ✅ Observed | Mode=5=ON, Mode=3=OFF (from APK product definition) |
