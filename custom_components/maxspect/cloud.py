@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from email.utils import parsedate_to_datetime
 import json
 import logging
 import time
@@ -82,6 +83,8 @@ class GizwitsCloudClient:
         self._refused = ""
         self._refused_until: float = 0
         self._did: str | None = None
+        # The Date header of the last good answer.
+        self._date: str | None = None
 
     @property
     def did(self) -> str | None:
@@ -128,7 +131,7 @@ class GizwitsCloudClient:
                 json=payload, params=params, headers=headers, timeout=_TIMEOUT,
                 allow_redirects=False,  # the password and the token go to this server only
             ) as resp:
-                status = resp.status
+                status, date = resp.status, resp.headers.get("Date")
                 body = await resp.read()
         except TimeoutError as err:
             raise GizwitsCloudError("The cloud did not answer in time.") from err
@@ -151,6 +154,8 @@ class GizwitsCloudClient:
         if status == 200 and not code:
             if not isinstance(data, dict):
                 raise GizwitsCloudError("The cloud gave an answer that cannot be read.")
+            # Set here, after the last wait: the caller reads it before another answer can replace it.
+            self._date = date
             return data
 
         if code == _DEVICE_OFFLINE:
@@ -319,10 +324,23 @@ class GizwitsCloudClient:
     async def async_get_device_status(
         self, did: str | None = None,
     ) -> dict[str, Any]:
-        """Get latest device attributes from the cloud."""
+        """Get latest device attributes from the cloud.
+
+        "age" is added when the answer shows it: for how many seconds the cloud has not heard from the device.
+        """
         data = await self._request("GET", f"/app/devdata/{self._target(did)}/latest")
+        date = self._date
         attrs = data.get("attr")
         if attrs is not None and not isinstance(attrs, dict):
             raise GizwitsCloudError("The cloud gave an answer that cannot be read.")
-        _LOGGER.debug("Cloud status, updated_at %r: %s", data.get("updated_at"), ", ".join(attrs or ()))
+        heard = data.get("updated_at")
+        data.pop("age", None)
+        try:
+            # Seconds since 1970 by the manual of the cloud, which shows a number and calls it text.
+            if type(heard) in (int, float, str) and float(heard) > 0:
+                # Both times are the cloud's: the clock of this computer can be wrong.
+                data["age"] = parsedate_to_datetime(date).timestamp() - float(heard)
+        except (ValueError, OverflowError):
+            pass
+        _LOGGER.debug("Cloud status, updated_at %r, date %r: %s", heard, date, ", ".join(attrs or ()))
         return data

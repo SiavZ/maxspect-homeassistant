@@ -16,6 +16,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.maxspect.api import changed_elsewhere
 from custom_components.maxspect.const import (
     CONF_CLOUD_PRODUCT_KEY, DEVICE_TYPE_AQUARIUM_20, DEVICE_TYPE_AQUARIUM_SYS, DEVICE_TYPE_GYRE, DEVICE_TYPE_LED_6CH,
     DEVICE_TYPE_LED_8CH, DEVICE_TYPE_LED_E8, DOMAIN, PRODUCT_KEY_TO_DEVICE_TYPE,
@@ -155,6 +156,13 @@ def test_the_form_of_every_action_fits_its_fields() -> None:
         assert {name: set(form["fields"]) for name, form in forms.items()} == {
             name: set(text["fields"]) for name, text in texts.items()
         }
+
+
+def test_refusal_names_the_refresh_button_as_it_is_shown() -> None:
+    text = changed_elsewhere({"Time_Feed": 15}, {"Time_Feed": 60}, [{"Time_Feed": 10}])
+    for file in ("strings.json", "translations/en.json"):
+        name = json.loads((COMPONENT / file).read_text())["entity"]["button"]["refresh_program"]["name"]
+        assert f'"{name}" can help' in text
 
 
 def test_the_examples_in_the_forms_are_accepted() -> None:

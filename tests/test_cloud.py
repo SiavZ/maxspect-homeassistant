@@ -45,6 +45,7 @@ class Server:
         self.expire_in: float | None = WEEK
         self.queue: dict[str, list] = {}
         self.devices: list[dict] = []
+        self.headers: dict[str, str] = {}
 
     def paths(self) -> list[str]:
         return [call[1].path for call in self.calls]
@@ -74,7 +75,7 @@ class Server:
             raise reply
         status, body = reply if isinstance(reply, tuple) else (200, reply)
         raw = (body if isinstance(body, str) else dumps(body)).encode()
-        yield SimpleNamespace(status=status, read=AsyncMock(return_value=raw))
+        yield SimpleNamespace(status=status, headers=self.headers, read=AsyncMock(return_value=raw))
 
 
 @pytest.fixture
@@ -233,6 +234,32 @@ async def test_status_without_attributes(client, server) -> None:
     server.queue["devdata"] = [{"did": "d", "attr": None}, {}]
     assert await client.async_get_device_status() == {"did": "d", "attr": None}
     assert await client.async_get_device_status() == {}
+
+
+@pytest.mark.parametrize(
+    ("date", "updated_at", "age"),
+    [
+        ("Thu, 01 Jan 1970 00:25:00 GMT", 1000, 500),
+        ("Thu, 01 Jan 1970 00:25:00 GMT", "1000", 500),  # the manual shows a number and calls it text
+        ("Thu, 01 Jan 1970 00:25:00 GMT", 1000.5, 499.5),
+        ("Thu, 01 Jan 1970 00:25:00 GMT", 2000, -500),
+        *(
+            ("Thu, 01 Jan 1970 00:25:00 GMT", other, None)
+            for other in (None, 0, -5, True, "", "x", "1970-01-01T00:16:40Z", float("nan"), 10**400, [1000], {})
+        ),
+        (None, 1000, None),
+        ("", 1000, None),
+        ("soon", 1000, None),
+    ],
+)
+async def test_age_of_the_status_is_by_the_clock_of_the_cloud(client, server, date, updated_at, age) -> None:
+    """Its Date header minus its updated_at. The clock of this computer is not asked."""
+    server.headers = {} if date is None else {"Date": date}
+    server.queue["devdata"] = [{"updated_at": updated_at, "age": 7, "attr": {}}, {"updated_at": 1000, "attr": {}}]
+    with patch.object(cloud_module.time, "time", return_value=5e9):
+        assert (await client.async_get_device_status()).get("age") == age
+    server.headers = {}
+    assert "age" not in await client.async_get_device_status()  # the Date of an earlier answer is not used
 
 
 async def test_reads_of_another_device(client, server) -> None:

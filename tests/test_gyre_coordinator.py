@@ -347,24 +347,58 @@ async def test_refresh_asks_the_cloud_for_what_the_pump_leaves_out(coordinator, 
 
 
 @pytest.mark.parametrize("fallback", [True, False])
-@pytest.mark.parametrize(("heard", "pump_b", "minutes", "mode"), [(-3600, 9, 30, 1), (100, 3, 5, 3)])
+@pytest.mark.parametrize(
+    ("age", "pump_b", "minutes", "mode"),
+    # The pump told it 300 s before. The cloud can be 8 s behind, so that much older does not count.
+    [(3900, 9, 30, 1), (309, 9, 30, 1), (308, 3, 5, 3), (200, 3, 5, 3), (-500, 3, 5, 3), (None, 3, 5, 3)],
+)
 async def test_cloud_copy_from_before_the_pump_told_it_does_not_replace_that(
-    freezer, coordinator, lan, fallback, heard, pump_b, minutes, mode
+    freezer, coordinator, lan, fallback, age, pump_b, minutes, mode
 ):
     """A pump without a connection to the cloud leaves old values there. With one, a change on the phone counts."""
-    told = time.time()
     report_manual(coordinator, "06000105000109")
     coordinator.client._process_push(bytes.fromhex("14000000080000" "1e"))
     freezer.tick(300)
     coordinator.client.received_attribute_names = set()  # a new connection, and the pump repeats nothing
-    form = int if fallback else str  # the manual of the cloud shows a number and calls it text
-    coordinator.cloud.async_get_device_status.return_value = {
-        "updated_at": form(int(told + heard)), "attr": {"Mode": 3, "Time_Feed": 5, **manual("06000105000003")},
-    }
+    status = {"attr": {"Mode": 3, "Time_Feed": 5, **manual("06000105000003")}}
+    coordinator.cloud.async_get_device_status.return_value = {"age": age, **status}
     await coordinator.async_seed_from_cloud(fallback=fallback)
     attrs = coordinator.attrs
     assert (attrs["Manual"][6], attrs["Time_Feed"], attrs["Mode"]) == (pump_b, minutes, mode)
     assert coordinator.saved_settings["Time_Feed"] == minutes
+    # An answer that does not show its age counts as before, also after one that did
+    coordinator.cloud.async_get_device_status.return_value = status
+    await coordinator.async_seed_from_cloud(fallback=fallback)
+    assert (coordinator.attrs["Time_Feed"], coordinator.attrs["Mode"]) == (5, 3)
+
+
+@pytest.mark.parametrize("clock", ["_pushed_at", "_pushed_wall"])
+async def test_age_of_what_the_pump_told_is_the_larger_one_of_both_clocks(freezer, coordinator, lan, clock):
+    """One clock stands still while the computer sleeps, the other can be set back. An off since then must show."""
+    report_manual(coordinator, "06000105000109")
+    freezer.tick(4000)
+    times = getattr(coordinator, clock)
+    times.update({name: when + 3600 for name, when in times.items()})  # by this clock it was 400 s ago
+    coordinator.cloud.async_get_device_status.return_value = {
+        "age": 1000, "attr": {"Mode": 3, **manual("06000105000003")},
+    }
+    await coordinator.async_seed_from_cloud(fallback=True)
+    assert (coordinator.attrs["Manual"][6], coordinator.attrs["Mode"]) == (3, 3)
+
+
+async def test_cloud_copy_counts_for_what_was_sent_after_the_pump_told_it(freezer, coordinator, lan):
+    """The pump told 30 and on. Then 5 and off went through the cloud and got lost: what is shown is not from the pump."""
+    coordinator.client._process_push(bytes.fromhex("14000000080000" "1e"))
+    coordinator.cloud.async_get_device_status.return_value = {"age": 3900, "attr": {"Mode": 1, "Time_Feed": 30}}
+    lan.errors = [DOWN]
+    await press(coordinator, "feeding_duration", 5)
+    with patch.object(coordinator.client, "async_set_mode", AsyncMock(side_effect=DOWN)):
+        await coordinator.async_set_mode(3)
+    assert (coordinator.attrs["Time_Feed"], coordinator.attrs["Mode"]) == (5, 3)
+    freezer.tick(30)
+    await coordinator.async_seed_from_cloud(fallback=True)
+    assert (coordinator.attrs["Time_Feed"], coordinator.attrs["Mode"]) == (30, 1)
+    assert coordinator.saved_settings["Time_Feed"] == 30
 
 
 async def test_value_set_back_over_the_lan_is_known(freezer, coordinator, lan):

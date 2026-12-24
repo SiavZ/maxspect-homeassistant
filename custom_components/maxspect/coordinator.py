@@ -107,14 +107,15 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         self._memory: dict[str, Any] = {}
         # Pump values that are shown but do not come from the pump: read from disk, or only sent.
         self._unreported: set[str] = set()
-        # When the pump itself reported a value last (monotonic).
+        # When the pump itself reported a value last (monotonic), and the same by the clock that can be set.
         self._pushed_at: dict[str, float] = {}
+        self._pushed_wall: dict[str, float] = {}
         # When a mode was last sent to the pump through the cloud (monotonic).
         self._mode_sent_at: float = -1
         # The mode of the pump that the pump or a poll of the cloud told last, and when.
         self._told_mode: tuple[float, int | None] = (-1, None)
-        # When the cloud last heard from the pump, by its last answer (epoch seconds).
-        self._cloud_heard_at: float | None = None
+        # For how many seconds the cloud had not heard from the pump, by its last answer.
+        self._cloud_age: float | None = None
         self._mode_read: asyncio.Task[dict[str, Any]] | None = None
         self._cancel_follow_up: CALLBACK_TYPE | None = None
         self._shown_info: dict[str, str] = {}
@@ -210,6 +211,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                 names.discard("Mode")
         self._unreported -= names & report.keys()
         self._pushed_at.update(dict.fromkeys(names, time.monotonic()))
+        self._pushed_wall.update(dict.fromkeys(names, time.time()))
         if "Mode" in names:
             self._told_mode = (time.monotonic(), self.client.reported_mode)
         self.async_set_updated_data(self.client.state)
@@ -683,12 +685,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
     async def _async_cloud_attrs(self) -> dict[str, Any]:
         await self._ensure_cloud_ready()
         data = await self.cloud.async_get_device_status(did=self._cloud_did)
-        heard = data.get("updated_at")
-        try:
-            # Seconds since 1970 by the manual of the cloud. A number written as text counts too.
-            self._cloud_heard_at = float(heard) if type(heard) in (int, float, str) and float(heard) > 0 else None
-        except ValueError:
-            self._cloud_heard_at = None
+        self._cloud_age = data.get("age")
         return {
             name: value for name, value in (data.get("attr") or {}).items() if name not in SECRET_NAMES
         }
@@ -768,10 +765,14 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         if not everything:
             newer |= self.client.received_attribute_names - self._unreported
         # A pump without a connection to the cloud leaves old values there. What it told here clearly later
-        # stays, an off or a feeding in the old copy included.
-        if self._cloud_heard_at:
-            now, lead = time.monotonic(), time.time() - self._cloud_heard_at - _WRITE_COOLDOWN
-            newer |= {name for name, when in self._pushed_at.items() if now - when < lead}
+        # stays, an off or a feeding in the old copy included. Not what was sent since: the pump did not tell that.
+        if self._cloud_age is not None:
+            now, wall = time.monotonic(), time.time()
+            newer |= {
+                name for name, when in self._pushed_at.items()
+                # The larger age of both clocks: one stands still while the computer sleeps, the other can be set.
+                if max(now - when, wall - self._pushed_wall[name]) + _WRITE_COOLDOWN < self._cloud_age
+            } - self._unreported
         if "Mode" in newer:
             newer.add("Bak24")  # it has a mode too
         attrs = self.client.apply_attributes({key: value for key, value in attrs.items() if key not in newer})

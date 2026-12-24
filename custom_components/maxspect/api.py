@@ -122,7 +122,7 @@ def changed_elsewhere(
     if names:
         return (
             f"{', '.join(names)} was changed somewhere else at the same time. Nothing more was sent. "
-            'If this is refused every time, press "Refresh schedule and settings".'
+            'If this happens every time, "Refresh schedule and settings" can help.'
         )
     return None
 
