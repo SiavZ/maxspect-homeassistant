@@ -32,7 +32,7 @@
           "cloud_region": "Region"
         },
         "data_description": {
-          "cloud_region": "Accounts belong to one region. The Syna-G app uses United States unless you chose another region in the app."
+          "cloud_region": "Accounts belong to one region. The Syna-G app uses United States, or China on a phone set to Chinese, unless you chose another region in the app."
         }
       },
       "device": {
@@ -50,7 +50,7 @@
           "cloud_region": "Region"
         },
         "data_description": {
-          "cloud_region": "Accounts belong to one region. The Syna-G app uses United States unless you chose another region in the app."
+          "cloud_region": "Accounts belong to one region. The Syna-G app uses United States, or China on a phone set to Chinese, unless you chose another region in the app."
         }
       }
     },

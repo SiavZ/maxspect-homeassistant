@@ -188,7 +188,8 @@ Choose the region where your app account is hosted, which may differ from
 your physical location. If the form says "Wrong login", check the
 region as well as the credentials. An XF350CE account used in Europe was
 successfully authenticated using the United States region. The app itself uses
-United States unless you chose another region there; the form starts with Europe.
+United States, or China on a phone set to Chinese, unless you chose another region
+there; the form starts with Europe.
 
 1. Go to **Settings** → **Devices & Services** → **Add Integration**
 2. Search for "Maxspect"
@@ -205,8 +206,9 @@ If the password changes, Home Assistant asks for the new one. Until then a devic
 does not send the refused password again for 15 minutes, or until it is reloaded.
 
 **Options of lights and aquariums** (Configure): *Set the device clock
-automatically* writes the time once a day and after a time change, because
-schedules run on the clock of the device. It is on by default. For the L165,
+automatically* writes the time once a day, after a time change, and after the
+clock of Home Assistant itself was set, because schedules run on the clock of
+the device. It is on by default. For the L165,
 *Edition* chooses between the regular and the Blue lamp.
 
 #### Feeding and diagnostics
@@ -358,7 +360,12 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
   comes 45 seconds or more after its duration. The Aquarium system therefore
   needs "Enable polling for updates" switched on. If the Gyre cannot be reached
   at that moment, Home Assistant tries again every minute for 10 minutes. After
-  that, press *Resume pumps*.
+  that, press *Resume pumps*. Do the same if Home Assistant was restarted during
+  a feeding while it could not reach the pump: it may not end that feeding.
+- **Gyre without a LAN connection: turning on and resuming are both refused?**
+  The pump told one thing over the LAN and the cloud still has an older state.
+  It ends when the pump reports again, within a few minutes. To end it at once,
+  call the action `switch.turn_off` for the power switch, then turn the pump on.
 - **Aquarium 20.** After turning the circulation pump on again, check that the
   water moves. The direction of its power switch comes from the app and has not
   been checked on a real tank. The light must stay on for at least 4 hours, also

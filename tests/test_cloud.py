@@ -252,14 +252,57 @@ async def test_status_without_attributes(client, server) -> None:
         ("soon", 1000, None),
     ],
 )
-async def test_age_of_the_status_is_by_the_clock_of_the_cloud(client, server, date, updated_at, age) -> None:
-    """Its Date header minus its updated_at. The clock of this computer is not asked."""
-    server.headers = {} if date is None else {"Date": date}
-    server.queue["devdata"] = [{"updated_at": updated_at, "age": 7, "attr": {}}, {"updated_at": 1000, "attr": {}}]
-    with patch.object(cloud_module.time, "time", return_value=5e9):
-        assert (await client.async_get_device_status()).get("age") == age
-    server.headers = {}
-    assert "age" not in await client.async_get_device_status()  # the Date of an earlier answer is not used
+async def test_age_of_the_status_is_by_the_clock_of_the_cloud(
+    client, server, monkeypatch, date, updated_at, age
+) -> None:
+    """Its Date header minus its updated_at. Neither the clock nor the time zone of this computer is asked."""
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    time.tzset()
+    try:
+        server.headers = {} if date is None else {"Date": date}
+        server.queue["devdata"] = [{"updated_at": updated_at, "age": 7, "attr": {}}, {"updated_at": 1000, "attr": {}}]
+        with patch.object(cloud_module.time, "time", return_value=5e9):
+            assert (await client.async_get_device_status()).get("age") == age
+        server.headers = {}
+        assert "age" not in await client.async_get_device_status()  # the Date of an earlier answer is not used
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+async def test_each_answer_has_its_own_date(client, server) -> None:
+    """The body of the first answer is slow, and the second answer comes in between."""
+    await client.async_get_device_status()  # the login is done
+    slow, first = asyncio.Event(), True
+
+    @asynccontextmanager
+    async def request(method, url, **options):
+        nonlocal first
+        mine, first = first, False
+
+        async def read():
+            if mine:
+                await slow.wait()
+            return b'{"updated_at": 1000, "attr": {}}'
+
+        date = "Thu, 01 Jan 1970 00:25:00 GMT" if mine else "Thu, 01 Jan 1970 00:25:10 GMT"
+        yield SimpleNamespace(status=200, headers={"Date": date}, read=read)
+
+    with patch.object(server, "request", request):
+        one = asyncio.create_task(client.async_get_device_status())
+        await asyncio.sleep(0)
+        other = await client.async_get_device_status()
+        slow.set()
+        assert ((await one)["age"], other["age"]) == (500, 510)
+
+
+async def test_log_shows_both_times_of_the_cloud(client, server, caplog) -> None:
+    """Nothing else shows what the real cloud sends for them."""
+    server.headers = {"Date": "Thu, 01 Jan 1970 00:25:00 GMT"}
+    server.queue["devdata"] = [{"updated_at": 1000, "attr": {"Mode": 1}}]
+    with caplog.at_level("DEBUG"):
+        await client.async_get_device_status()
+    assert "updated_at 1000, date 'Thu, 01 Jan 1970 00:25:00 GMT'" in caplog.text
 
 
 async def test_reads_of_another_device(client, server) -> None:

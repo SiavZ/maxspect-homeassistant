@@ -832,6 +832,19 @@ async def test_clock_sync_times(hass, cloud, freezer) -> None:
 
 
 @pytest.mark.parametrize("product", [CLOCK_PRODUCT])
+async def test_clock_is_sent_again_after_the_clock_of_home_assistant_was_set(hass, cloud) -> None:
+    """The first poll can come before Home Assistant has the right time."""
+    coordinator = await _setup(hass)
+    await _poll(hass, coordinator, cloud)
+    assert len(_sent(cloud)) == 1
+    # Only the clock that can be set jumps. A frozen time moves both clocks and shows nothing.
+    with patch("custom_components.maxspect.coordinator.time.time", return_value=5e9):
+        await _poll(hass, coordinator, cloud)
+        await _poll(hass, coordinator, cloud)
+    assert len(_sent(cloud)) == 2
+
+
+@pytest.mark.parametrize("product", [CLOCK_PRODUCT])
 async def test_clock_sync_failure_and_option(hass, cloud, freezer) -> None:
     cloud.async_set_attrs.side_effect = GizwitsCloudError("busy")
     coordinator = await _setup(hass)

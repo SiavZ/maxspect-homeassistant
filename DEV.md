@@ -54,20 +54,35 @@ Logs appear in the terminal, in **Settings → System → Logs**, and in `ha-con
 ```
 custom_components/maxspect/
 ├── __init__.py           # Integration setup / teardown (branches on protocol)
-├── api.py                # Gizwits LAN client (state push receiver)
-├── cloud.py              # Gizwits Cloud REST API client
-├── config_flow.py        # UI-based configuration flow
-├── const.py              # Constants, product key → device type mapping
-├── coordinator.py        # DataUpdateCoordinator for Gizwits devices
-├── entity.py             # Base entities (MaxspectEntity, ICV6Entity)
+├── api.py                # Gizwits LAN client of the Gyre pump: reports, writes, confirmation
+├── cloud.py              # Gizwits Cloud REST API client: login, device list, status, control
+├── config_flow.py        # Setup, new password, options
+├── const.py              # Constants, product key → device type and model name
+├── coordinator.py        # DataUpdateCoordinator for Gizwits devices; every write goes through it
+├── gyre_program.py       # Decodes and encodes the Manual and Auto programs of the pump
+├── devices/              # One description per product, see section 9
+│   ├── __init__.py       # PRODUCTS: device type → Product
+│   ├── base.py           # The classes a product is described with, and refuse()
+│   ├── values.py         # Decodes and encodes the values of the cloud
+│   ├── lights.py         # Schedule points, shared by the three lights
+│   ├── gyre.py           # Gyre XF330CE / XF350CE
+│   ├── l165.py           # LED L165
+│   ├── mj2.py            # LED L260 / L265 / L290
+│   ├── e8.py             # LED E8
+│   ├── c20.py            # Aquarium 20
+│   └── tg.py             # Aquarium system
+├── entity.py             # Base entities (MaxspectEntity, DescribedEntity, ICV6Entity)
+├── binary_sensor.py, button.py, light.py, number.py, select.py, time.py  # Gizwits platforms
+├── sensor.py             # Sensor platform (Gizwits + ICV6)
+├── switch.py             # Switch platform (Gizwits + ICV6); registers the actions
 ├── icv6_api.py           # ICV6 binary protocol + async client
 ├── icv6_coordinator.py   # DataUpdateCoordinator for ICV6 hub
-├── sensor.py             # Sensor platform (Gizwits + ICV6)
-├── switch.py             # Switch platform (Gizwits + ICV6)
-├── manifest.json         # Integration metadata
+├── services.yaml         # Forms of the actions
 ├── strings.json          # UI strings (source)
-└── translations/
-    └── en.json           # English translations
+├── translations/en.json  # English translations
+├── manifest.json         # Integration metadata
+├── brand/                # Icon and logo
+└── models/               # Product schemas and captures, for reference. No code reads them.
 ```
 
 ---
@@ -93,7 +108,7 @@ ICV6 setup is deliberately non-blocking:
 1. A quick TCP reachability check is performed (`async_validate_connection`).
 2. The integration loads and platforms register immediately with empty coordinator data.
 3. Device discovery runs in the background (first coordinator poll).  
-   The ICV6 serial bus requires up to 8 warm-up attempts (~35 s on a cold bus).
+   It opens 4 connections to wake the serial bus, then searches up to 12 times (about 35 s on a cold bus).
 4. Entities appear dynamically once discovery completes.
 
 ### Auto Schedule interpolation
@@ -118,21 +133,44 @@ python3 _agent_workdir/icv6_devices.py --ip 192.168.50.247 --device R5S2A001602 
 | **ICV6 not found** | Check IP, ensure hub is on the same network. Entities appear after the first poll (~35 s). |
 | **ICV6 channel values wrong** | Check mode: Manual → stored setpoint; Auto → interpolated. Look at `extra_state_attributes` for the schedule. |
 | **ICV6 warning: no data returned** | Device may be off or unreachable. Check power and cable connections. |
-| **Gizwits login/auth** | `config_flow.py` calls the Gizwits API. Check logs for `Login response status`. |
-| **Gizwits device models** | `__init__.py` loads JSON model files from `models/`. If your pump's `product_key` doesn't match any model file, entities won't appear. |
+| **Gizwits login/auth** | `cloud.py` logs `Cloud login OK` (debug). When the cloud refuses the login during setup, `config_flow.py` logs `Cloud login failed` with the error code. A running device does not send a refused password again for 15 minutes; a reload or a new password ends that earlier. |
+| **Gizwits product keys** | `const.py` lists the known product keys. Setup offers only devices with a known key; `cloud.py` logs the others (debug): `Cloud account has 1 devices. Unknown product keys: ['<KEY>']`. An existing entry with an unknown key is treated as a Gyre pump, with a warning. |
 | **Gyre LAN monitoring** | Pushes plus `0x12` reads on **TCP port 12416**: timestamp every 3 s and settings every 60 s. Partial responses may omit the full program. Keep one connection; both models use the same schema. |
-| **Gyre control and fallback** | Confirmed `0x11` mode writes are the default. Cloud is used when LAN status or command confirmation fails; token expiry or region mismatch can prevent fallback. Other Gizwits device types still use cloud control. |
+| **Gyre control and fallback** | Confirmed `0x11` writes over the LAN are the default, for the mode and for settings. The cloud is the second way when the LAN status or the confirmation fails; a wrong password or region prevents that. See section 11. All other Gizwits devices use the cloud only. |
 
 ---
 
 ## 6. Running Tests
 
 ```bash
-source ha-venv/bin/activate
+# Python 3.12: Home Assistant 2024.12
+pip install pytest pytest-asyncio "pytest-homeassistant-custom-component==0.13.195"
+
+# Python 3.14: a current Home Assistant (the plugin 0.13.368 installs 2026.10.0b0)
+pip install pytest pytest-asyncio "habluetooth==7.1.2" \
+  "pytest-homeassistant-custom-component @ git+https://github.com/MatthewFlamm/pytest-homeassistant-custom-component.git@0.13.368"
+
 python3 -m pytest tests/ -v
 ```
 
-Tests cover the ICV6 protocol helpers, coordinator logic, and all entity types. No real hardware required — all ICV6 I/O is mocked via `unittest.mock`.
+Use one virtual environment for each Python version and run the suite in both.
+`habluetooth` is pinned because that Home Assistant version asks for 7.1.2 in its
+constraints file, which pip does not read, and the test plugin patches a function
+of it. The CI workflow does not pin it.
+
+No real hardware or account is needed:
+
+- The Home Assistant tests replace the LAN client and the cloud client with mocks
+  (`tests/conftest.py`). `tests/test_cloud.py` uses a made-up HTTP session.
+- Only `tests/test_protocol_sim.py` and `tests/test_gyre_write.py` open sockets. They
+  start a pretend pump on `127.0.0.1`. A new test must not use any other address.
+- `192.168.1.100` in `tests/conftest.py` is a placeholder. Never connect to it: in
+  somebody's network it can be a real device.
+- `tests/test_coordinator_behaviour.py` and `tests/test_all_devices.py` test a small copy of the
+  coordinator. For a change in `coordinator.py`, add tests with the real one: `test_products.py`
+  (devices that use only the cloud) or `test_gyre_coordinator.py`.
+- `tests/test_every_product.py` sets up every product, calls every action of the devices that
+  use only the cloud, and compares the fields of all actions with `services.yaml` and the texts.
 
 CI tests two environments without raising the integration's existing syntax
 floor: Python **3.12** with `pytest-homeassistant-custom-component==0.13.195`
@@ -152,8 +190,8 @@ modules; do not re-enable a client with the reversed read/write opcodes.
 
 After code changes:
 
-1. **Quick reload**: HA UI → Settings → Integrations → Maxspect → ⋮ → **Reload**
-2. **Full restart**: Stop and re-run `hass -c ha-config` (needed for `__init__.py` or `manifest.json` changes)
+1. **Full restart**: stop and re-run `hass -c ha-config`. Needed for every change of Python code or `manifest.json`.
+2. **Reload**: HA UI → Settings → Integrations → Maxspect → ⋮ → **Reload**. It only runs the setup again, with the Python code that is already loaded.
 
 ---
 
@@ -174,3 +212,135 @@ Then attach VS Code:
   "connect": { "host": "localhost", "port": 5678 }
 }
 ```
+
+---
+
+## 9. How a Product Is Described
+
+The product key of an entry selects a `Product` from `devices/__init__.py`. A product module only
+describes: it sends nothing itself. Its functions get `attrs`, the decoded values by attribute name.
+**A missing name means: not known.** Names that start with `_` stay in Home Assistant.
+
+| Part (`devices/base.py`) | Meaning |
+|---|---|
+| `Switch`, `Number`, `Select`, `Button`, `Time`, `Light`, `Sensor`, `BinarySensor` | One entity. `read(attrs)` gives the state. `write(attrs, value)` returns what to send, or calls `refuse("why")`. |
+| `exists`, `usable` | `exists`: this model or firmware has the part, else no entity is created. `usable`: false makes the entity unavailable for now. |
+| `Action` | One action (service): a `schema`, and `build(attrs, fields)`, which returns what to send. Its target is the power switch. |
+| `blobs`, `bools`, `floats`, `enums`, `texts` | How the cloud carries a value. A name that is not listed is a whole number. A value that does not fit counts as not known. |
+| `is_on`, `power` | State and writes of the power switch, which every product has. |
+| `info`, `clock` | Device page; the write that sets the clock: once a day, after a change of the UTC offset, and after Home Assistant's own clock was set (option of the lights and aquariums). |
+| `momentary` | Names that are a press, not a setting: sent, but neither held nor shown. |
+| `remember` | `_` values to keep, also after a restart. |
+| `poll` | Asked after each poll of the cloud, also while the device is offline (`_online` is false): a request that the device needs before it reports something. Not used for the pump. |
+| `follow_up` | Asked after each write: a later write and the seconds until then, for example the end of a feeding. |
+
+The older entities of the pump (power, feeding buttons, sensors) have their own classes in the platform files.
+
+**Add a control:** add its description to `entities` of the product. The `key` becomes part of the
+unique ID, so do not change it later. For the pump, `api.py` must also allow the data point
+(`_WRITE_RANGES`, `_WRITE_BLOBS`). A new action also needs its form in `services.yaml` and its texts
+in `strings.json` and `translations/en.json`. Add a test to `tests/test_device_<name>.py`.
+
+**Add a product:**
+
+1. `const.py`: a device type, and the product key in `GIZWITS_KNOWN_PRODUCT_KEYS`,
+   `PRODUCT_KEY_TO_DEVICE_TYPE` and `PRODUCT_KEY_TO_MODEL_NAME`.
+2. `devices/<name>.py` with a `PRODUCT`, and its line in `PRODUCTS` in `devices/__init__.py`.
+3. `switch.py`: the name of the power switch in `_TRANSLATION_KEY_BY_DEVICE_TYPE`.
+4. `tests/test_device_<name>.py`, and a case in `CASES` in `tests/test_every_product.py`.
+5. The device tables in `README.md`.
+
+---
+
+## 10. How a Write Travels: Devices That Use Only the Cloud
+
+1. An entity or action calls `coordinator.async_write(build)`. Only one write runs at a time.
+2. `build` gets the newest known values: the last poll, and over it what was sent a moment ago.
+3. It returns one call, or a list of calls that are sent in that order. All of them are encoded
+   before the first is sent, so a value that is not valid stops everything.
+4. `cloud.py` sends each call. If the cloud rejects the token, it logs in again and repeats the call once.
+
+**Shared values.** Many settings are parts of one longer value (`blobs`). A write copies the newest
+known value, changes its part and sends the whole. That is why `build` must work from the `attrs` it
+gets and never from an older copy.
+
+**After a write** the sent value is held for 20 seconds: it is shown even if a poll still tells the old
+one. The hold ends earlier when a poll tells the sent value, or one that is not from before the write.
+An accepted call does not prove that the device did it. Only a later poll shows that.
+
+**Refused when not known.** A write that needs the current value (the rest of a shared value, the mode
+of a light, the run mode of a tank) calls `refuse()` while that value is missing. Do not fill in a
+default: it would overwrite settings on the device. The user sees the text, and nothing is sent.
+
+---
+
+## 11. How a Write Travels: the Gyre Pump
+
+`async_write` works as in section 10, but the coordinator then sends in another way.
+
+**First the LAN**, unless the option for local control is off. `api.py` looks at the mode that the pump
+reported on this connection and asks for it if there is none (not for power on or off). It sends the
+values and waits until the pump reports them; it asks for a full report in between. If no confirmation
+comes, settings (but not the mode alone) are sent once more in a second frame form. The clock and the
+factory reset are only sent: the pump does not report them back as sent. A confirmed write is not held.
+
+**Then the cloud**, if the connection or the confirmation failed. `MaxspectWriteStopped` means the
+opposite: the write was stopped on purpose or may have arrived, and must not be sent another way.
+Before a write through the cloud the coordinator needs the mode: the one just sent, else the one from a
+live LAN connection (not after a failed LAN write), else it asks the cloud. It checks again directly
+before each request, because a login takes time. Afterwards the mode is held for 8 seconds, other values
+for 20. An off or a feeding that the pump reports meanwhile, and that is not from before the write, counts at once.
+
+**When a write is refused:**
+
+| Situation | Still allowed | Why |
+|---|---|---|
+| Pump off | Power on, power off | It protects hands in the tank |
+| Feeding | Resume, power off | The same |
+| Mode not known | Power on, power off | The pump could be off or feeding |
+| "… was changed somewhere else" | | See below |
+
+*Power off* is never refused because of the mode, and it ends the write that runs and those that wait.
+
+"Changed somewhere else": a program holds the settings of both pumps, so a write also carries values that
+nobody edited. If the newest report is neither what the edit was made from nor what it sends, somebody
+changed it meanwhile, and the write would undo that.
+
+**Feeding timer.** Home Assistant ends only a feeding that it started. The end is stored, so it survives
+a restart. It is the feeding duration plus 15 seconds, and it follows the countdown once the pump
+reports a new one. Then *resume* is sent, but only if the pump still feeds. After a failure it is tried
+again every minute, until 10 minutes after the end. Another mode reported by the pump ends the timer,
+except in the first 30 seconds, when it can be a late report.
+
+**The pump's own word against an older copy in the cloud.** Values from the cloud are taken over when the
+LAN gives no status; after *Refresh schedule and settings* only those that the pump did not report on this
+connection. A pump without a connection to the cloud leaves old values there. So `cloud.py` adds an `age` to
+the status: for how many seconds the cloud had not heard from the device. Both times are the cloud's own
+(`updated_at` and the `Date` header), so a wrong clock here does not matter. A value that the pump told over
+the LAN clearly later than that stays, also against an off or a feeding in the old copy. A value that was only
+sent, and that the pump never told, does not have this protection. Without both times there is no `age`: then
+only what the pump told in the last seconds stays, and in doubt the mode that protects hands in the tank counts.
+
+Three details of that rule:
+
+- The `age` travels with the answer it belongs to (`_async_cloud_attrs` returns both). Do not keep it in a field:
+  a poll during a write would replace it.
+- The look before a write through the cloud does **not** use the rule. An off or a feeding in the cloud stops the
+  write even when the copy is old: in doubt nothing is sent to a pump that may be off. So the shown mode and the
+  refusal can disagree for a few minutes (see "Good to know" in `README.md`).
+- A run mode that was only sent is not the pump's word. An off or a feeding that the pump tells after it, also in
+  telemetry alone, is.
+
+The cloud's copy has one age for all values, but its countdown can be the one of an earlier feeding. While a
+feeding started here runs, and the pump told a countdown over the LAN since that start, the cloud's countdown is
+not taken. A feeding that only the cloud reports follows the cloud's countdown.
+
+---
+
+## 12. Longer Documents
+
+- [`docs/apk-parity/README.md`](docs/apk-parity/README.md): record of the work that brought the functions of the app here
+- [`docs/apk-parity/app/`](docs/apk-parity/app/): what the app contains
+- [`docs/apk-parity/design.md`](docs/apk-parity/design.md): the design
+- [`docs/apk-parity/reviews.md`](docs/apk-parity/reviews.md): the reviews
+- [`MAXSPECT_PROTOCOL.MD`](MAXSPECT_PROTOCOL.MD): the LAN protocol

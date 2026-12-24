@@ -114,13 +114,12 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         self._mode_sent_at: float = -1
         # The mode of the pump that the pump or a poll of the cloud told last, and when.
         self._told_mode: tuple[float, int | None] = (-1, None)
-        # For how many seconds the cloud had not heard from the pump, by its last answer.
-        self._cloud_age: float | None = None
-        self._mode_read: asyncio.Task[dict[str, Any]] | None = None
+        self._mode_read: asyncio.Task[tuple[dict[str, Any], float | None]] | None = None
         self._cancel_follow_up: CALLBACK_TYPE | None = None
         self._shown_info: dict[str, str] = {}
         self._clock_due: datetime | None = None
         self._clock_offset: timedelta | None = None
+        self._clock_step = 0.0
 
         # Only the Gyre ever connects; for the others this holds the state.
         self.client = MaxspectClient(
@@ -464,10 +463,11 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             raise GizwitsCloudError("Cloud credentials not configured")
         guarded = changes != {"Mode": MODE_OFF}
         status: Mapping[str, Any] = {}
+        age: float | None = None
         if guarded:
             self._stop_if_turning_off()
             try:
-                status = await self._async_status_before_cloud_write(lan_failed)
+                status, age = await self._async_status_before_cloud_write(lan_failed)
             except GizwitsCloudError:
                 if protection(None, changes):
                     raise  # only power on does not need to know
@@ -511,7 +511,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             self._mode_sent_at = time.monotonic()
         if mode == MODE_FEED and "Time_Feed" in status:
             # The pump took the command from the cloud, so the duration that the cloud has is not an old one.
-            self._take_cloud_status({"Time_Feed": status["Time_Feed"]}, started)
+            self._take_cloud_status({"Time_Feed": status["Time_Feed"]}, started, age)
         self._remember_settings({name: value for name, value in wire.items() if name == "Time_Feed"}, fresh=False)
         self.client.expect_models(changes)
         state = self.client.state
@@ -523,6 +523,8 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         when, told_mode = self._told_mode
         if mode is not None and when >= started and self._mode_counts(told_mode, mode):
             told.add("Mode")
+        if not lan_failed and mode is not None and status.get("Mode") == self.client.live_mode == mode:
+            told.add("Mode")  # the open LAN connection told this mode before, and a pump need not repeat it
         self._unreported.update(changes.keys() - told)
         if "Mode" in told:
             self._write_lock_until = 0.0
@@ -538,15 +540,18 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                 state.generic_attrs.pop("Countdown_Feed", None)
         self.async_set_updated_data(state)
 
-    async def _async_status_before_cloud_write(self, lan_failed: bool) -> Mapping[str, Any]:
-        """A mode remembered from an earlier connection could start a pump that is off by now."""
+    async def _async_status_before_cloud_write(self, lan_failed: bool) -> tuple[Mapping[str, Any], float | None]:
+        """A mode remembered from an earlier connection could start a pump that is off by now.
+
+        With the age of the cloud's answer, if the cloud was asked.
+        """
         started = time.monotonic()
         if started < self._write_lock_until:
-            return {"Mode": self._pump_mode}  # just sent from here, nobody else shows it yet
+            return {"Mode": self._pump_mode}, None  # just sent from here, nobody else shows it yet
 
         # After a failed LAN write the connection may be dead without a sign of it.
         if not lan_failed and (mode := self.client.live_mode) is not None:
-            return {"Mode": mode}
+            return {"Mode": mode}, None
         # A task of its own, because a power off must not wait for the answer.
         self._mode_read = read = self.hass.async_create_task(self._async_cloud_attrs())
         try:
@@ -557,11 +562,11 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         if read.cancelled():
             raise HomeAssistantError("The pump is being turned off.")
         # Only looked at: without a connection to the pump the cloud keeps values from long ago.
-        status = read.result()
+        status, age = read.result()
         mode = _mode_from_report(status)
         if mode is not None and "Mode" in self._newer_than_cloud(mode, started):
             mode = self._told_mode[1]
-        return {**decode(self.product, status), "Mode": mode}
+        return {**decode(self.product, status), "Mode": mode}, age
 
     def _stop_if_turning_off(self) -> None:
         if self.client.turning_off:
@@ -657,7 +662,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                 self._clock_due = None
             # Read last, so that the request below acts on new values.
             writes = self._writes
-            reported = await self._async_cloud_attrs()
+            reported, _ = await self._async_cloud_attrs()
         except GizwitsCloudAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except GizwitsCloudError as err:
@@ -682,13 +687,12 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         except (GizwitsCloudError, HomeAssistantError) as err:
             _LOGGER.warning("Request to the device failed: %s", err)
 
-    async def _async_cloud_attrs(self) -> dict[str, Any]:
+    async def _async_cloud_attrs(self) -> tuple[dict[str, Any], float | None]:
+        """The values in the cloud, and for how many seconds the cloud had not heard from the device."""
         await self._ensure_cloud_ready()
         data = await self.cloud.async_get_device_status(did=self._cloud_did)
-        self._cloud_age = data.get("age")
-        return {
-            name: value for name, value in (data.get("attr") or {}).items() if name not in SECRET_NAMES
-        }
+        attrs = {name: value for name, value in (data.get("attr") or {}).items() if name not in SECRET_NAMES}
+        return attrs, data.get("age")
 
     async def _async_request(self, build: Callable[[Attrs], dict[str, Any] | None]) -> None:
         """Send what `build` makes of the newest known values. It is neither held nor shown."""
@@ -705,8 +709,13 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         if self.product.clock is None or not self.config_entry.options.get("clock_sync", True):
             return
         now = dt_util.now()
-        if self._clock_due and now < self._clock_due and now.utcoffset() == self._clock_offset:
+        step = time.time() - time.monotonic()  # jumps when Home Assistant's own clock is set
+        if (
+            self._clock_due and now < self._clock_due and now.utcoffset() == self._clock_offset
+            and abs(step - self._clock_step) < 60
+        ):
             return
+        self._clock_step = step
         self._clock_offset = now.utcoffset()
         self._clock_due = now + _CLOCK_RETRY
         await self._async_request(lambda attrs: self.product.clock(dt_util.now()))
@@ -723,7 +732,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         started = time.monotonic()
         try:
             with self._reauth_on_wrong_login():
-                attrs = await self._async_cloud_attrs()
+                attrs, age = await self._async_cloud_attrs()
         except GizwitsCloudError as err:
             _LOGGER.warning("Cloud status fetch failed: %s", err)
             if fallback:
@@ -739,7 +748,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                 raise GizwitsCloudError("Cloud fallback returned no status attributes")
             return
 
-        self._take_cloud_status(attrs, started, everything=fallback)
+        self._take_cloud_status(attrs, started, age, everything=fallback)
         if fallback and _mode_from_report(attrs) is None:
             raise GizwitsCloudError("Cloud fallback did not return a valid operating mode")
 
@@ -757,8 +766,13 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             newer.add("Mode")
         return newer
 
-    def _take_cloud_status(self, attrs: dict[str, Any], started: float, *, everything: bool = True) -> None:
-        """Use what the cloud answered to a request of `started`."""
+    def _take_cloud_status(
+        self, attrs: dict[str, Any], started: float, age: float | None, *, everything: bool = True
+    ) -> None:
+        """Use what the cloud answered to a request of `started`.
+
+        `age`: for how many seconds the cloud had not heard from the pump, by that same answer.
+        """
         state = self.client.state
         self._end_holds(attrs)
         newer = self._held.keys() | self._newer_than_cloud(_mode_from_report(attrs), started)
@@ -766,13 +780,21 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             newer |= self.client.received_attribute_names - self._unreported
         # A pump without a connection to the cloud leaves old values there. What it told here clearly later
         # stays, an off or a feeding in the old copy included. Not what was sent since: the pump did not tell that.
-        if self._cloud_age is not None:
+        if age is not None:
             now, wall = time.monotonic(), time.time()
             newer |= {
                 name for name, when in self._pushed_at.items()
                 # The larger age of both clocks: one stands still while the computer sleeps, the other can be set.
-                if max(now - when, wall - self._pushed_wall[name]) + _WRITE_COOLDOWN < self._cloud_age
-            } - self._unreported
+                if max(now - when, wall - self._pushed_wall[name]) + _WRITE_COOLDOWN < age
+            } - {
+                # A mode that was only sent, until the pump tells one, be it only "on", "off" or "feeding".
+                name for name in self._unreported
+                if name != "Mode" or self._pushed_at.get("Mode", -1) <= self._mode_sent_at
+            }
+        if self._memory.get("_feeding_until") and self._pushed_at.get("Countdown_Feed", -1) > self._mode_sent_at:
+            # The end of the feeding started here follows the countdown that the pump told during it. The cloud
+            # can still have the one of an earlier feeding, in a copy that is new otherwise.
+            newer.add("Countdown_Feed")
         if "Mode" in newer:
             newer.add("Bak24")  # it has a mode too
         attrs = self.client.apply_attributes({key: value for key, value in attrs.items() if key not in newer})

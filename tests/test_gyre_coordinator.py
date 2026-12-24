@@ -401,6 +401,78 @@ async def test_cloud_copy_counts_for_what_was_sent_after_the_pump_told_it(freeze
     assert coordinator.saved_settings["Time_Feed"] == 30
 
 
+@pytest.mark.parametrize("mode", [3, 2])
+async def test_old_cloud_copy_with_an_age_does_not_undo_what_was_sent(freezer, coordinator, lan, mode):
+    """The mode and the duration went through the cloud just now. Its copy is still the one from before."""
+    coordinator.client._process_push(MODE_1)
+    coordinator.client._process_push(bytes.fromhex("14000000080000" "1e"))
+    freezer.tick(300)
+    coordinator.cloud.async_get_device_status.return_value = {"age": 3900, "attr": {"Mode": 1, "Time_Feed": 30}}
+    lan.side_effect = DOWN
+    await press(coordinator, "feeding_duration", 25)
+    await coordinator.async_set_mode(mode)
+    await coordinator.async_seed_from_cloud(fallback=True)
+    assert (coordinator.client.state.mode, coordinator.attrs["Time_Feed"]) == (mode, 25)
+
+
+@pytest.mark.parametrize("mode", [3, 2])
+async def test_off_or_feeding_in_telemetry_after_a_sent_mode_stays(freezer, coordinator, lan, mode):
+    """Telemetry has no data point Mode, so the sent run mode stays unconfirmed. What the pump told counts."""
+    coordinator.cloud.async_get_device_status.return_value = {"age": 86400, "attr": {"Mode": 1}}
+    freezer.tick(60)
+    with patch.object(coordinator.client, "async_set_mode", AsyncMock(side_effect=DOWN)):
+        await coordinator.async_set_mode(0)
+    freezer.tick(30)
+    coordinator.client._process_push(telemetry(mode))
+    freezer.tick(20)
+    await coordinator.async_seed_from_cloud(fallback=True)
+    assert coordinator.attrs["Mode"] == mode
+
+
+async def test_age_of_what_the_pump_told_counts_from_its_last_report(freezer, coordinator, lan):
+    """The pump told it hours ago, and again just now: the cloud copy is older than that."""
+    report_manual(coordinator, "06000105000109")
+    freezer.tick(9000)
+    report_manual(coordinator, "06000105000109")
+    coordinator.client._process_push(MODE_1)
+    freezer.tick(300)
+    coordinator.cloud.async_get_device_status.return_value = {
+        "age": 3900, "attr": {"Mode": 3, **manual("06000105000003")},
+    }
+    await coordinator.async_seed_from_cloud(fallback=True)
+    assert (coordinator.attrs["Manual"][6], coordinator.attrs["Mode"]) == (9, 1)
+
+
+@pytest.mark.parametrize(("mode", "refusal"), [(3, "The pump is off"), (2, "paused for feeding")])
+async def test_an_old_cloud_copy_still_stops_a_write(freezer, coordinator, lan, mode, refusal):
+    """What is shown can be the pump's own newer report. In doubt nothing is sent to a pump that may be off."""
+    coordinator.client._process_push(MODE_1)
+    freezer.tick(300)
+    coordinator.cloud.async_get_device_status.return_value = {"age": 3900, "attr": {"Mode": mode}}
+    lan.side_effect = DOWN
+    with pytest.raises(HomeAssistantError, match=refusal):
+        await press(coordinator, "run_mode", "Water movement")
+    coordinator.cloud.async_set_mode.assert_not_awaited()
+    coordinator.cloud.async_set_attrs.assert_not_awaited()
+
+
+async def test_feeding_duration_of_the_cloud_is_judged_by_the_age_of_its_own_answer(freezer, coordinator, lan):
+    """A poll during the write gets a newer answer. The duration is from the old one before the write."""
+    coordinator.client._process_push(bytes.fromhex("14000000080000" "1e"))
+    freezer.tick(300)
+    cloud = coordinator.cloud
+    cloud.async_get_device_status.return_value = {"age": 3900, "attr": {"Mode": 1, "Time_Feed": 5}}
+
+    async def post(*args, **kwargs):
+        cloud.async_get_device_status.return_value = {"age": 2, "attr": {"Mode": 1}}
+        await coordinator.async_seed_from_cloud()
+
+    cloud.async_set_mode.side_effect = post
+    with patch.object(coordinator.client, "async_set_mode", AsyncMock(side_effect=DOWN)):
+        await coordinator.async_set_mode(2)
+    assert coordinator.attrs["Time_Feed"] == 30
+
+
 async def test_value_set_back_over_the_lan_is_known(freezer, coordinator, lan):
     """It is the one from before a write through the cloud, but the pump just confirmed it."""
     coordinator.client._process_push(bytes.fromhex("14000000080000" "1e"))
@@ -672,6 +744,33 @@ async def test_what_the_pump_stopped_does_not_go_through_the_cloud(coordinator, 
             await change
     coordinator.cloud.async_set_mode.assert_not_awaited()
     coordinator.cloud.async_set_attrs.assert_not_awaited()
+
+
+async def test_run_mode_that_is_already_on_stays_known_after_it_went_through_the_cloud(hass, coordinator, lan):
+    """A pump that reports only changes says nothing then, and the next edit must not wait for it."""
+    hass.config_entries.async_update_entry(
+        coordinator.config_entry, options={**coordinator.config_entry.options, "local_control": False}
+    )
+    report_manual(coordinator, MANUAL)
+    coordinator.client._process_push(MODE_1[:-1] + b"\0")
+    await act(coordinator, "set_gyre_flow", FLOW)
+    assert coordinator.attrs["Mode"] == 0
+    await act(coordinator, "set_gyre_flow", FLOW)
+    # Another mode than the pump told is not known until the pump tells it
+    await coordinator.async_set_mode(1)
+    assert "Mode" not in coordinator.attrs
+    await coordinator.async_set_mode(0)  # right after the other one: which of both the pump has is open
+    assert "Mode" not in coordinator.attrs
+    assert coordinator.client.state.mode == 0  # shown as sent, until the pump tells one
+
+
+async def test_run_mode_that_is_already_on_is_not_known_after_a_failed_lan_write(coordinator, lan):
+    """The connection may be dead without a sign of it, so what it told before proves nothing."""
+    coordinator.client._process_push(MODE_1[:-1] + b"\0")
+    coordinator.cloud.async_get_device_status.return_value = {"attr": {"Mode": 0}}
+    with patch.object(coordinator.client, "async_set_mode", AsyncMock(side_effect=DOWN)):
+        await coordinator.async_set_mode(0)
+    assert "Mode" not in coordinator.attrs
 
 
 async def test_buttons_respect_off_and_feeding_without_the_lan(hass, coordinator, lan):
@@ -1166,6 +1265,42 @@ async def test_end_of_feeding_follows_the_pump(hass, freezer, coordinator, lan, 
     assert lan.await_count == 1
     await _pass(hass, freezer, 2)
     assert lan.await_args_list[1:] == [call({"Mode": 4})]
+
+
+async def test_old_countdown_in_the_cloud_does_not_end_a_feeding_early(freezer, coordinator, lan):
+    """The cloud can still have the countdown of an earlier feeding, in a copy that is new otherwise."""
+    coordinator.client._process_push(bytes.fromhex("14000000080000" "0a"))
+    await coordinator.async_set_mode(2)
+    freezer.tick(1)
+    for countdown in ("000a00", "000937"):
+        coordinator.client._process_push(bytes.fromhex("14002000000000" + countdown))
+    until = coordinator.attrs["_feeding_until"]
+    freezer.tick(90)
+    cloud = {"age": 5, "attr": {"Mode": 2, "Countdown_Feed": "000300"}}
+    coordinator.cloud.async_get_device_status.return_value = cloud
+    await coordinator.async_seed_from_cloud(fallback=True)
+    assert coordinator.attrs["_feeding_until"] == until
+    # After the feeding the countdown of the cloud is taken again
+    await coordinator.async_set_mode(4)
+    await coordinator.async_seed_from_cloud(fallback=True)
+    assert coordinator.client.state.generic_attrs["Countdown_Feed"] == "000300"
+
+
+async def test_feeding_through_the_cloud_follows_the_countdown_of_the_cloud(freezer, coordinator, lan):
+    """Also when the pump told a countdown over the LAN during an earlier feeding."""
+    coordinator.client._process_push(bytes.fromhex("14002000000000" "000300"))
+    freezer.tick(60)
+    status = coordinator.cloud.async_get_device_status
+    status.return_value = {"attr": {"Mode": 1, "Time_Feed": 10}}
+    with patch.object(coordinator.client, "async_set_mode", AsyncMock(side_effect=DOWN)):
+        await coordinator.async_set_mode(2)
+    # The first one is the one from before, then each new one counts
+    for countdown, left in (("000300", 10 * 60 - 20), ("000937", 9 * 60 + 55), ("000923", 9 * 60 + 35)):
+        freezer.tick(20)
+        status.return_value = {"age": 1, "attr": {"Mode": 2, "Countdown_Feed": countdown}}
+        await coordinator.async_seed_from_cloud(fallback=True)
+        assert coordinator.attrs["_feeding_until"] - dt_util.utcnow().timestamp() == pytest.approx(left + 15, abs=1)
+        assert coordinator.client.state.generic_attrs["Countdown_Feed"] == countdown
 
 
 async def test_duration_sent_through_the_cloud_counts_without_a_report(coordinator, lan):
