@@ -376,14 +376,16 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
   pump tells over the LAN during it. Without one it shows unknown, because the
   countdown in the cloud can be the one of an earlier feeding. In a feeding
   started on the phone, or one that Home Assistant no longer ends itself, it
-  shows the countdown in the cloud while the LAN is away. That can be an old one
-  that stands still: look in the app. The end: if the pump told its countdown
-  over the LAN during this feeding, the planned end stays. If it told none, the
-  feeding ends 15 seconds after its set duration, or by the countdown in the
-  cloud once that changes.
+  shows the countdown in the cloud, or the last one that the pump told, while
+  the LAN is away and after the LAN is back until the pump tells a new one.
+  Either can be an old one that stands still: look in the app. The end: if the
+  pump told its countdown over the LAN during this feeding, the planned end
+  stays. If it told none, the feeding ends 15 seconds after its set duration,
+  or by the countdown in the cloud once that changes.
 - **Clock of Home Assistant set during a feeding, or its computer asleep.**
-  To end a feeding yourself, press *Resume pumps*, or set the run mode of the
-  Aquarium system to *Normal*.
+  After either, look whether the pumps run again when the feeding should be
+  over. To end a feeding yourself, press *Resume pumps*, or set the run mode of
+  the Aquarium system to *Normal*.
   - Aquarium system: set back by less than the feeding has run, the feeding ends
     that much later. Set back by more, the tank's own countdown decides from the
     next poll on. Set forward, it decides from the poll at which the clock
@@ -393,14 +395,14 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
     the first half minute of a feeding, before the tank showed it, Home
     Assistant may not end that feeding at all. A sleep only delays the end: it
     comes with the first or second poll after the computer wakes.
-  - Gyre: the end follows the countdown that the pump tells. If it tells a new
-    one after the change, only two things matter: a clock set back in the last
-    seconds ends the feeding that much later, and after a clock set forward to
-    more than 10 minutes after the end Home Assistant does not end it any more.
-    If it tells none, for example because the LAN is lost, the moment does not
-    matter: a clock set back, or a sleep of up to 10 minutes, ends the feeding
-    that much later, and after a clock set forward by more than 10 minutes, or
-    a sleep that long, Home Assistant does not end it.
+  - Gyre: the countdown that the pump tells over the LAN keeps correcting the
+    planned end while it has time left. In between, and without the LAN, Home
+    Assistant goes by its own clock. A clock set back, or a sleep, can end the
+    feeding that much later. A clock set forward can end it that much earlier,
+    at worst right after its start: the pumps then start. After a clock set
+    forward by more than 10 minutes, or sleeps of more than 10 minutes in all,
+    Home Assistant may not end the feeding at all, in rare cases also after a
+    smaller step.
 - **Gyre without a LAN connection: turning on and resuming are both refused?**
   The pump told one thing over the LAN and the cloud still has an older state.
   It ends when the pump reports again, within a few minutes. To try it sooner,

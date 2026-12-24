@@ -1449,6 +1449,7 @@ async def test_end_of_a_feeding_in_the_cloud_counts_after_the_pump_told_a_countd
     freezer.tick(1)
     coordinator.client._process_push(bytes.fromhex("14002000000000" "000a00"))
     freezer.tick(90)
+    assert coordinator.client.state.mode == 2 and coordinator.attrs["_feeding_until"]
     cloud = {"age": 5, "attr": {"Mode": 1, "Countdown_Feed": "000300", "Time_Feed": 5}}
     coordinator.cloud.async_get_device_status.return_value = cloud
     await coordinator.async_seed_from_cloud(fallback=True)

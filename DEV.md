@@ -284,7 +284,9 @@ Two things to know before changing `_poll`. Once the tank's countdown decides, a
 unanswered ends the feeding at that poll ("still the value from before"), however much time is left. And while the
 tank does not show the feeding, `gone` also takes `over`: a clock set past the end before the first report drops the
 stored end at that report, and a start that shows up after it is never ended from here. Taking `over` out of `gone`
-would close that; `test_end_of_feeding_is_forgotten_after_it_passed` has the one assertion that then changes.
+would end such a feeding at the first poll that shows it, because nobody asked the tank for a countdown before then:
+cut short in place of never ended. `test_end_of_feeding_is_forgotten_after_it_passed` has the one assertion that
+then changes.
 
 ---
 
@@ -328,10 +330,21 @@ again every minute, until 10 minutes after the end. Another mode reported by the
 except in the first 30 seconds, when it can be a late report.
 The timer and the end use two clocks. The end (`_feeding_until`) is a time of day. `_plan_follow_up` waits with
 `async_call_later`, the clock of the event loop, which a change of the time of day does not move and which
-stands still while the computer sleeps. Only a new countdown from the pump plans the timer again. Without one, the
-timer fires when the time of day is past the end by the length of the sleep or of a step forward, and `_remember`
-has dropped the end by then if that is more than 10 minutes. After a step back the timer finds the end not due and
-waits again. The limits are in the README ("Clock of Home Assistant set during a feeding").
+stands still while the computer sleeps. The length of the wait is worked out from the time of day when the timer is
+planned. It is planned again each time `_remember` returns something (`_rebuild_attrs`): for the first countdown of
+a feeding, which is only noted; for a changed countdown with time left (the cloud's too, if the pump told none),
+which also corrects the end; and for a changed feeding duration before that. A countdown of 0:00:00 plans nothing.
+
+- Step forward. A plan made after it, without a corrected end, fires early by the step. The plan for the first
+  countdown is such a one, so a step before that countdown ends the feeding early. A plan made before the step fires
+  at the old moment, and `_remember` has dropped the end by then if the time of day is more than 10 minutes past it.
+- Sleep. The timer fires late by the sleep, and sleeps add up. After a sleep past the end of the feeding the pump
+  tells 0:00:00, so nothing corrects the timer, and the end is dropped once the time of day is 10 minutes past it.
+- Step back. The timer finds the end not due and waits again for what is left by the time of day, at least a
+  minute. A report of another mode does not drop the end while the start still looks recent by the clock
+  (`starting`), so a later feeding that was started on the phone can be ended.
+
+The limits are in the README ("Clock of Home Assistant set during a feeding").
 
 **The pump's own word against an older copy in the cloud.** Values from the cloud are taken over when the
 LAN gives no status; after *Refresh schedule and settings* only those that the pump did not report on this
@@ -360,18 +373,19 @@ feeding. For a feeding started here (`_feeding_until` is set):
 
 - The start forgets when the pump last told a countdown (`_pushed_at`), for a start over the LAN and through the
   cloud alike. So "the pump told a countdown" always means: since that start.
-- If the pump told one, the cloud's countdown and feeding duration are not taken: both can be old. When the LAN
-  gives no status and a poll uses the cloud, the shown countdown is removed as well: the sensor is unknown and does
-  not stand still. The planned end stays.
+- If the pump told one, the cloud's countdown and feeding duration are not taken: both can be old. That holds for a
+  refresh with the LAN up as well, so the cloud does not fill in a duration that the pump left out of its own
+  report, until the feeding is over. When the LAN gives no status and a poll uses the cloud, the shown countdown is
+  removed as well: the sensor is unknown and does not stand still. The planned end stays.
 - If the pump told none, the cloud's countdown is taken for the end (next point) but not shown: the sensor asks
   `countdown_is_of_this_feeding`. The first one can be old, and each one stands still until the cloud gets the next.
 - The start empties `_countdown_before`. The first countdown that comes is only noted, because it can be an old one.
   Only a changed one sets the end. It is the same after a restart: `async_load_settings` drops the stored value.
 
 A feeding that only the cloud reports follows the cloud's countdown. The sensor shows that countdown too while
-the LAN is away, also after the timer of a feeding started here was dropped: it can be an old one that stands still.
-The cloud's feeding duration is left out for a refresh with the LAN up as well, so it does not fill in a duration
-that the pump left out of its own report, until the feeding is over.
+the LAN is away, and after the LAN is back until the pump tells its own, also after the timer of a feeding started
+here was dropped: it can be an old one that stands still. If the pump told a countdown over the LAN clearly later
+than the cloud's copy, that one stays on the sensor instead and stands still as well.
 
 **Unload during a request.** `async_shutdown` does not wait for `async_refresh_program` or for an update asked for
 by hand (`homeassistant.update_entity`). Both can open a new connection. So both close the connection themselves at
