@@ -284,7 +284,8 @@ Two things to know before changing `_poll`. Once the tank's countdown decides, a
 unanswered ends the feeding at that poll ("still the value from before"), however much time is left. And while the
 tank does not show the feeding, `gone` also takes `over`: a clock set past the end before the first report drops the
 stored end at that report, and a start that shows up after it is never ended from here. Taking `over` out of `gone`
-would end such a feeding at the first or second poll that shows it: cut short in place of never ended.
+would end such a feeding at the first or second poll that shows it, if no two polls showed the old mode before: cut
+short in place of never ended.
 `test_end_of_feeding_is_forgotten_after_it_passed` has the one assertion that then changes.
 
 ---

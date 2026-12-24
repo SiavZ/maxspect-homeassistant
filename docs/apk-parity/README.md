@@ -87,15 +87,15 @@ The code for the ICV6 controller was not touched.
 
 | What | Count |
 |---|---|
-| Rounds with a result | 116 |
+| Rounds with a result | 117 |
 | Attempts without a result | At least 28 |
-| Blockers / shoulds / nits | 62 / 147 / 246 |
+| Blockers / shoulds / nits | 62 / 147 / 248 |
 | Findings declined | 57 in whole, 7 in part |
 | Findings fixed | About 390. No file counts them: this is a subtraction, and it includes findings solved by a text or kept as a limit |
 
 The severity count leaves out five early rounds whose severity was not recorded. [reviews.md](reviews.md) has the list and says what the words mean.
 
-13 of the 116 rounds checked the reports about the app, before any code was written. 5 were done by Astra (gpt-6.3-astra). The hidden cases of the `camp` rounds are kept outside the project, so that later reviewers can use them again.
+13 of the 117 rounds checked the reports about the app, before any code was written. 5 were done by Astra (gpt-6.3-astra). The hidden cases of the `camp` rounds are kept outside the project, so that later reviewers can use them again.
 
 **Tests**
 
@@ -108,7 +108,8 @@ The severity count leaves out five early rounds whose severity was not recorded.
 | 2321688, with the fixes of the round on 968833a | 1986 passed |
 | f69f171, with the texts and tests of the round on 2321688 | 1987 passed |
 | 0e0e595, with the corrected texts of the reading of f69f171 | 1987 passed |
-| The commit after 0e0e595, with the corrections of the reading of 0e0e595 | 1987 passed |
+| 8eb93b5, with the corrections of the reading of 0e0e595 | 1987 passed |
+| The commit after 8eb93b5, with two nits and the result of the reading of 8eb93b5 | 1987 passed |
 
 The suite runs on Python 3.12 with Home Assistant 2024.12.5 and on Python 3.14 with Home Assistant 2026.10.0b0.
 
@@ -175,7 +176,17 @@ The suite runs on Python 3.12 with Home Assistant 2024.12.5 and on Python 3.14 w
 - Both shoulds were in this file. Section 5 named one case of the early end as the only known one. A restart or a reload of Home Assistant after the step does it too, also with a working LAN, and so does a changed feeding duration (`texts-b17` F1). And the list of changes to the code in section 7 had three errors (`texts-b17` F2).
 - Ruling: no code was changed. Section 5 now names the known cases and says that there can be more. The list in section 7 now holds only what this reviewer measured, with each change made alone in a copy.
 - All eight findings were corrected in the texts. Nothing was declined.
-- The corrections have not been read by a reviewer yet.
+- The corrections are commit 8eb93b5.
+
+**The reading of commit 8eb93b5**
+
+- One reviewer, with the same means, and with a reload modelled as a new coordinator with the stored memory.
+- Result: 0 blockers, 0 shoulds, 2 nits, both about texts.
+- What held: every changed sentence about a feeding of the pump, each in a run of its own, and 1,500 more random feedings with steps, sleeps, reloads and a lost LAN. The known cases of an early end in section 5 were all seen. The line "Slow cloud" of the Aquarium system was measured with the real poll and hold. The numbers and the links were right.
+- The reviewer made each of the four changes of section 7 alone once more. The tests that fail are the ones the list names, and every measured result and price is right, with one gap: the first nit.
+- The two nits. With the change for the Aquarium system, a late feeding is still never ended if two polls showed the old run mode before it (`texts-b18` N1). And reviews.md still had two limits in their old wording (`texts-b18` N2). Both are corrected in the commit after 8eb93b5.
+- That commit holds only these two corrections and this block. No reviewer read it.
+- This was the first reading without a blocker and without a should since the round on 2321688. The code is still the one of 2321688. A round by Astra is still owed, see [section 7](#7-not-checked-and-still-owed).
 
 ## 5. Known limits
 
@@ -275,7 +286,6 @@ Each line says what you see, then the way out.
 
 - **No real device, cloud account or server was used.** The only request to the vendor fetched the public lists of data points. Follow [First test on a real device](../../README.md#first-test-on-a-real-device).
 - **Astra round on the final commit: owed.** The tool that starts it did not start any task that day. All other reviewers of the last rounds were Claude models, so a second kind of model should look before a release.
-- **A reading of the last corrections: owed.** The reading of 0e0e595 had two shoulds, both in this file and both answered here. The corrections are in the commit after it, and nothing under `custom_components` changed since 2321688. A reviewer should read them against the code once more.
 - **Aquarium 20 power.** Which value means "on" has to be checked on a real tank.
 - **The cloud's times.** The form and meaning of `updated_at` and `Date` come from the vendor's manual. It is not proven that `updated_at` moves with every report of a pump.
 - **Real lamps and tanks.** The bytes match the app's code. Nobody has seen a lamp or tank take them.
@@ -288,7 +298,7 @@ Each line says what you see, then the way out.
 
 They were not made after the round on 2321688, so that the code stays the one that was reviewed. Each needs its own design and review. The reviewer of 0e0e595 made each one alone in a copy, in its shortest form, and ran the seven test files around it. What is called measured below comes from those runs. Another form of a change can behave differently.
 
-- Aquarium system (`tg-b15` N1): in `_poll` of [`devices/tg.py`](../../custom_components/maxspect/devices/tg.py), take `over` out of `gone`. Measured: a feeding that shows up late after the clock was set past its end is then ended at the first or second poll that shows it. So it is cut short in place of never ended. One assertion in `test_end_of_feeding_is_forgotten_after_it_passed` changes. The price: the stored end of a feeding that was never seen is kept for one more poll.
+- Aquarium system (`tg-b15` N1): in `_poll` of [`devices/tg.py`](../../custom_components/maxspect/devices/tg.py), take `over` out of `gone`. Measured: a feeding that shows up late after the clock was set past its end is then ended at the first or second poll that shows it, unless two polls showed the old run mode before that (the limit "Slow cloud"): then it is still never ended. So it is mostly cut short in place of never ended. One assertion in `test_end_of_feeding_is_forgotten_after_it_passed` changes. The price: the stored end of a feeding that was never seen is kept for one more poll.
 - Timer of the pump, by the time of day (`docs-b15` F1): let `_plan_follow_up` in [`coordinator.py`](../../custom_components/maxspect/coordinator.py) look at the time of day again every minute, in place of one long wait. Measured: a sleep of 300 or 800 s in the middle of a feeding then no longer delays or loses the end. A sleep to more than 10 minutes after the end still loses it, and a clock set back still delays the end by the step. The price: the timer then goes by the time of day alone, so a clock set forward ends the feeding that much early, or not at all if it passes the end by more than 10 minutes, unless a countdown corrects the end first. `test_feeding_ends_after_the_clock_was_set_back` failed with the reviewer's form of the change. The L165 uses this function too, for the end of its moonlight preview, so that has to be checked as well.
 - Timer of the pump, early end (`limits-b16` F1): in `_rebuild_attrs` of [`coordinator.py`](../../custom_components/maxspect/coordinator.py), plan the timer again only when `remember` changed `_feeding_until`. Measured: a clock set forward by 300 s two seconds after the start then no longer ends the feeding early, and no test of the seven files changes. The price: a step of 900 s at that moment goes from an early end to no end at all, and a sleep before the first countdown delays the end. It does not help after a restart or a reload, and not after a changed feeding duration. This change and the one before pull in two directions: one clock is safe against a sleep, the other against a step.
 - Sensor of the pump (`pump-b15a` F1): let `countdown_is_of_this_feeding` also ask `lan_status_available`. *Feeding time remaining* then shows no countdown from the cloud while the LAN is away. With the LAN up it still can, after a refresh or a new connection, until the pump tells its own. The price: it is unknown in every feeding without the LAN, also when the cloud's countdown is right, and the last assertion of `test_old_countdown_in_the_cloud_does_not_end_a_feeding_early` changes.
@@ -328,5 +338,5 @@ python3 -m pytest tests/ -v
 ```
 
 - Add each later round and its rulings to [reviews.md](reviews.md), in the same commit as its fixes. Add new limits to section 5 here.
-- Next: a reading of the corrections in the commit after 0e0e595, the Astra round, then a first test on a real device.
+- Next: the Astra round, the owner's choice about the changes to the code in section 7, then a first test on a real device.
 - The branch `feat/apk-parity` is not pushed and not merged. It waits for the owner's decision.
