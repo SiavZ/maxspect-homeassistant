@@ -376,9 +376,9 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
   pump tells over the LAN during it. Without one it shows unknown, because the
   countdown in the cloud can be the one of an earlier feeding. In a feeding
   started on the phone, or one that Home Assistant no longer ends itself, it
-  shows the countdown in the cloud, or the last one that the pump told, while
-  the LAN is away and after the LAN is back until the pump tells a new one.
-  Either can be an old one that stands still: look in the app. The end: if the
+  can show the countdown in the cloud, or the last one that the pump told,
+  until the pump tells a new one over the LAN. Either can be an old one that
+  stands still: look in the app. The end: if the
   pump told its countdown over the LAN during this feeding, the planned end
   stays. If it told none, the feeding ends 15 seconds after its set duration,
   or by the countdown in the cloud once that changes.
@@ -398,11 +398,12 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
   - Gyre: the countdown that the pump tells over the LAN keeps correcting the
     planned end while it has time left. In between, and without the LAN, Home
     Assistant goes by its own clock. A clock set back, or a sleep, can end the
-    feeding that much later. A clock set forward can end it that much earlier,
-    at worst right after its start: the pumps then start. After a clock set
-    forward by more than 10 minutes, or sleeps of more than 10 minutes in all,
-    Home Assistant may not end the feeding at all, in rare cases also after a
-    smaller step.
+    feeding that much later. After a clock set back, Home Assistant can also
+    end a feeding that you start on the phone later. A clock set forward can
+    end the feeding that much earlier, at worst right after its start: the
+    pumps then start. After steps forward and sleeps of more than 10 minutes
+    together, Home Assistant may not end the feeding at all, in rare cases
+    also after less.
 - **Gyre without a LAN connection: turning on and resuming are both refused?**
   The pump told one thing over the LAN and the cloud still has an older state.
   It ends when the pump reports again, within a few minutes. To try it sooner,

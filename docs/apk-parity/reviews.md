@@ -10,9 +10,9 @@ The record of the work is in [README.md](README.md). This file lists the reviews
 - **B/S/N** is the number of blockers, shoulds and nits. "Not recorded" means that no file states it.
 - The orchestrator checked the findings in the code and decided on each: accepted, declined, or kept as a limit.
 
-**Who reviewed.** The research rounds, `outside-r7` to `r10`, `pump-b10`, `pump-b11` and all rounds on 2470ad6, d889648, 968833a, 2321688 and f69f171 were done by reviewers with Opus 5.6. The `astra` rounds were done by Astra (gpt-6.3-astra). For the other rounds the model is not recorded. The rounds from `c20-b1` to `gyre-b3` were done by fresh Claude reviewers.
+**Who reviewed.** The research rounds, `outside-r7` to `r10`, `pump-b10`, `pump-b11` and all rounds on 2470ad6, d889648, 968833a, 2321688, f69f171 and 0e0e595 were done by reviewers with Opus 5.6. The `astra` rounds were done by Astra (gpt-6.3-astra). For the other rounds the model is not recorded. The rounds from `c20-b1` to `gyre-b3` were done by fresh Claude reviewers.
 
-**Names.** gyre and pump = Gyre pump, l165 = L165, mj2 = L260/L265/L290, e8 = E8, lights = all three lights, tg = Aquarium system (in `tg-b14` and `tg-b15`: its feeding and the clock), c20 = Aquarium 20, cloud = cloud client and setup, core = the shared layer, rest = everything but the pump, outside = the whole branch, clock = clock sync, docs = documentation, limits = the written limits, run against the code. A `camp` round is one of several reviews that run at the same time on one commit: `cases` runs a fixed list of hidden cases, `order` compares with the app, `bugs` looks for any fault.
+**Names.** gyre and pump = Gyre pump, l165 = L165, mj2 = L260/L265/L290, e8 = E8, lights = all three lights, tg = Aquarium system (in `tg-b14` and `tg-b15`: its feeding and the clock), c20 = Aquarium 20, cloud = cloud client and setup, core = the shared layer, rest = everything but the pump, outside = the whole branch, clock = clock sync, docs = documentation, limits and texts = the written limits and the corrected texts, run against the code. A `camp` round is one of several reviews that run at the same time on one commit: `cases` runs a fixed list of hidden cases, `order` compares with the app, `bugs` looks for any fault.
 
 ## Rounds with a result
 
@@ -134,7 +134,7 @@ These rounds checked the reports in [app/](app/), not code.
 | pump-b14b | Gyre pump: known run mode, models, refresh | 968833a | 0/0/3 | 1 fixed, 1 kept as a limit, 1 fixed in part (tests) |
 | tg-b14 | Aquarium system: feeding and the clock | 968833a | 0/0/3 | All fixed. F1 is the same as `docs-b14` F1 |
 | docs-b14 | Documentation against the code | 968833a | 0/1/2 | All fixed, the should in the code and in the text |
-| outside-r12 | Whole branch | 2321688 | 0/0/1 | Kept as a limit (a mode shown for about a second) |
+| outside-r12 | Whole branch | 2321688 | 0/0/1 | Kept as a limit (a mode shown for some seconds) |
 | camp9-order | Comparison with the app | 2321688 | 0/0/0 | Clean. Two remarks went into README.md |
 | camp9-cases-lights | Hidden cases, lights | 2321688 | 0/0/0 | Clean |
 | camp9-cases-aqua | Hidden cases, aquariums | 2321688 | 0/0/0 | Clean |
@@ -147,8 +147,9 @@ These rounds checked the reports in [app/](app/), not code.
 | docs-b15 | Documentation against the code | 2321688 | 0/1/4 | All fixed in the texts |
 | docs-b16 | The texts of the round on 2321688 against the code and the reports | f69f171 | 0/2/4 | All fixed in the texts |
 | limits-b16 | The new limits, run with a model pump and tank and three clocks | f69f171 | 0/2/6 | 1 should and 2 nits kept as limits, the rest fixed in the texts and in one test |
+| texts-b17 | The corrected texts, read and run in the same way | 0e0e595 | 0/2/6 | All fixed in the texts |
 
-These are 115 rounds. The 110 rounds with a recorded severity have 62 blockers, 145 shoulds and 240 nits, 447 findings in all. For the other five the files give only 13 findings in three rounds, and no number for `core-b2` and `tg-b2`.
+These are 116 rounds. The 111 rounds with a recorded severity have 62 blockers, 147 shoulds and 246 nits, 455 findings in all. For the other five the files give only 13 findings in three rounds, and no number for `core-b2` and `tg-b2`.
 
 **Void attempts: at least 28, not in the tables.** 12 delegated tasks never started, among them the first tries of `outside-r7` and `pump-b10`, and `astra-r9`. 6 reviewers could not work because their tools were refused. 5 were stopped before they wrote a report (`pump-b4` and `rest-b4` twice each, `pump-b12` once). 4 stopped at the weekly limit of an account. 1 (`astra-r6`) was stopped before it began.
 
@@ -225,7 +226,9 @@ These are 115 rounds. The 110 rounds with a recorded severity have 62 blockers, 
 
 Three more nits of the round on 2470ad6 were accepted as true but changed nothing, because an earlier ruling already covers them: `pump-b12c` N2 (power on can end a feeding that is not shown), `pump-b12e` N1 (power on waits for the cloud) and `pump-b12e` N2 (15 minutes without a login after a refused password). They are in the [known limits](README.md#5-known-limits).
 
-The round on 2321688 changed no code. Its two shoulds, `docs-b15` F1 and `pump-b15a` F1, were limits that the texts did not name or named too small. The texts were corrected, and the changes to the code that would make these limits smaller are listed in the [record](README.md#7-not-checked-and-still-owed). Two of its nits are [known limits](README.md#5-known-limits) now. `tg-b15` N1: after a clock set forward past the end in the first seconds of a feeding of the Aquarium system, a start that shows up late is not ended from here. `outside-r12` N1: after three quick mode changes of the pump through the cloud, the mode before the last can show for about a second. A third, `pump-b15a` N2, is a note in DEV.md: during a feeding started here in which the pump told a countdown, a refresh does not take the feeding duration from the cloud, so a pump that leaves it out of its own report shows none until the feeding is over.
+The round on 2321688 changed no code. Its two shoulds, `docs-b15` F1 and `pump-b15a` F1, were limits that the texts did not name or named too small. The texts were corrected, and the changes to the code that would make these limits smaller are listed in the [record](README.md#7-not-checked-and-still-owed). Two of its nits are [known limits](README.md#5-known-limits) now. `tg-b15` N1: after a clock set forward past the end in the first seconds of a feeding of the Aquarium system, a start that shows up late is not ended from here. `outside-r12` N1: after three quick mode changes of the pump through the cloud, the mode before the last can show for some seconds. A third, `pump-b15a` N2, is a note in DEV.md: during a feeding started here in which the pump told a countdown, a refresh does not take the feeding duration from the cloud, so a pump that leaves it out of its own report shows none until the feeding is over.
+
+The reading of 0e0e595 changed no code. Its two shoulds were in the record: the early end of a feeding of the pump after a clock set forward has more known cases than the one it named (`texts-b17` F1: also a restart or a reload after the step, and a changed feeding duration), and the list of changes to the code had three errors (`texts-b17` F2). Both were corrected there.
 
 The reading of f69f171 changed no code either. Its four shoulds were about texts: the limit for a clock change or a sleep during a feeding of the pump was too small in three ways (`docs-b16` F1, `limits-b16` F1 and F2), and the three changes to the code in the record were each described wrongly in one point (`docs-b16` F2). Three of its findings are [known limits](README.md#5-known-limits) now. `limits-b16` F1: a clock set forward before the first countdown of a feeding of the pump has come can end the feeding that much early, so the pumps start. `limits-b16` N2: after a clock set back, the stored end stays until that time of day, and Home Assistant can then end a later feeding that was started on the phone. `limits-b16` N5: if the cloud shows the old run mode of the Aquarium system for a minute or more after the start, that feeding is not ended from here.
 

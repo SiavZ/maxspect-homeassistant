@@ -284,9 +284,8 @@ Two things to know before changing `_poll`. Once the tank's countdown decides, a
 unanswered ends the feeding at that poll ("still the value from before"), however much time is left. And while the
 tank does not show the feeding, `gone` also takes `over`: a clock set past the end before the first report drops the
 stored end at that report, and a start that shows up after it is never ended from here. Taking `over` out of `gone`
-would end such a feeding at the first poll that shows it, because nobody asked the tank for a countdown before then:
-cut short in place of never ended. `test_end_of_feeding_is_forgotten_after_it_passed` has the one assertion that
-then changes.
+would end such a feeding at the first or second poll that shows it: cut short in place of never ended.
+`test_end_of_feeding_is_forgotten_after_it_passed` has the one assertion that then changes.
 
 ---
 
@@ -334,15 +333,19 @@ stands still while the computer sleeps. The length of the wait is worked out fro
 planned. It is planned again each time `_remember` returns something (`_rebuild_attrs`): for the first countdown of
 a feeding, which is only noted; for a changed countdown with time left (the cloud's too, if the pump told none),
 which also corrects the end; and for a changed feeding duration before that. A countdown of 0:00:00 plans nothing.
+A restart or a reload plans it too, from the time of day (`async_initialize`).
 
 - Step forward. A plan made after it, without a corrected end, fires early by the step. The plan for the first
-  countdown is such a one, so a step before that countdown ends the feeding early. A plan made before the step fires
-  at the old moment, and `_remember` has dropped the end by then if the time of day is more than 10 minutes past it.
+  countdown is such a one, so a step before that countdown ends the feeding early. So are the plan after a restart
+  or a reload, which can fire at once, and the plan for a changed feeding duration. A plan made before the step
+  fires at the old moment, and `_remember` has dropped the end by then if the time of day is more than 10 minutes
+  past it. Steps forward and sleeps count together for those 10 minutes.
 - Sleep. The timer fires late by the sleep, and sleeps add up. After a sleep past the end of the feeding the pump
   tells 0:00:00, so nothing corrects the timer, and the end is dropped once the time of day is 10 minutes past it.
 - Step back. The timer finds the end not due and waits again for what is left by the time of day, at least a
   minute. A report of another mode does not drop the end while the start still looks recent by the clock
-  (`starting`), so a later feeding that was started on the phone can be ended.
+  (`starting`), which is for about as long as the clock was set back and only before the first changed countdown.
+  A feeding that is started on the phone in that time can be ended.
 
 The limits are in the README ("Clock of Home Assistant set during a feeding").
 
@@ -382,10 +385,11 @@ feeding. For a feeding started here (`_feeding_until` is set):
 - The start empties `_countdown_before`. The first countdown that comes is only noted, because it can be an old one.
   Only a changed one sets the end. It is the same after a restart: `async_load_settings` drops the stored value.
 
-A feeding that only the cloud reports follows the cloud's countdown. The sensor shows that countdown too while
-the LAN is away, and after the LAN is back until the pump tells its own, also after the timer of a feeding started
-here was dropped: it can be an old one that stands still. If the pump told a countdown over the LAN clearly later
-than the cloud's copy, that one stays on the sensor instead and stands still as well.
+A feeding that only the cloud reports follows the cloud's countdown. The sensor shows that countdown too until the
+pump tells its own over the LAN: while the LAN is away, after it is back, and after a refresh. It is the same after
+the timer of a feeding started here was dropped. It can be an old one that stands still. If the pump told a
+countdown over the LAN clearly later than the cloud's copy, that one stays on the sensor instead and stands still
+as well.
 
 **Unload during a request.** `async_shutdown` does not wait for `async_refresh_program` or for an update asked for
 by hand (`homeassistant.update_entity`). Both can open a new connection. So both close the connection themselves at

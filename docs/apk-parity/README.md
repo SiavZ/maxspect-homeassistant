@@ -87,15 +87,15 @@ The code for the ICV6 controller was not touched.
 
 | What | Count |
 |---|---|
-| Rounds with a result | 115 |
+| Rounds with a result | 116 |
 | Attempts without a result | At least 28 |
-| Blockers / shoulds / nits | 62 / 145 / 240 |
+| Blockers / shoulds / nits | 62 / 147 / 246 |
 | Findings declined | 57 in whole, 7 in part |
-| Findings fixed | About 376. No file counts them: this is a subtraction, and it includes findings solved by a text or kept as a limit |
+| Findings fixed | About 390. No file counts them: this is a subtraction, and it includes findings solved by a text or kept as a limit |
 
 The severity count leaves out five early rounds whose severity was not recorded. [reviews.md](reviews.md) has the list and says what the words mean.
 
-13 of the 115 rounds checked the reports about the app, before any code was written. 5 were done by Astra (gpt-6.3-astra). The hidden cases of the `camp` rounds are kept outside the project, so that later reviewers can use them again.
+13 of the 116 rounds checked the reports about the app, before any code was written. 5 were done by Astra (gpt-6.3-astra). The hidden cases of the `camp` rounds are kept outside the project, so that later reviewers can use them again.
 
 **Tests**
 
@@ -107,7 +107,8 @@ The severity count leaves out five early rounds whose severity was not recorded.
 | 968833a, with the fixes of the closing round on d889648 | 1971 passed |
 | 2321688, with the fixes of the round on 968833a | 1986 passed |
 | f69f171, with the texts and tests of the round on 2321688 | 1987 passed |
-| The commit after f69f171, with the corrected texts of the reading of f69f171 | 1987 passed |
+| 0e0e595, with the corrected texts of the reading of f69f171 | 1987 passed |
+| The commit after 0e0e595, with the corrections of the reading of 0e0e595 | 1987 passed |
 
 The suite runs on Python 3.12 with Home Assistant 2024.12.5 and on Python 3.14 with Home Assistant 2026.10.0b0.
 
@@ -162,9 +163,19 @@ The suite runs on Python 3.12 with Home Assistant 2024.12.5 and on Python 3.14 w
 - What held: the four points about the clock and the sleep of the Aquarium system, in about 5,500 runs; the ways out that the texts name (*Resume pumps*, run mode *Normal*, "start the feeding again"); the numbers of this file; the links.
 - Three shoulds are about one text, the limit for a clock change or a sleep during a feeding of the pump. It was still too small. A sleep past the end of the feeding was not named for the case that the LAN works (`docs-b16` F1). Sleeps add up (`limits-b16` F2). And a clock set forward before the first countdown of a feeding has come ends the feeding early, so the pumps start (`limits-b16` F1).
 - The fourth should: each of the three changes to the code in section 7 was described wrongly in one point (`docs-b16` F2).
-- Ruling: again no code was changed. The limit of the pump now says what can happen in each direction and no longer promises the exact case. The exact rules are in DEV.md ("Feeding timer"). The early end is a known limit, and a fourth change to the code in [section 7](#7-not-checked-and-still-owed). It needs a clock that is set forward by minutes before the first countdown of a feeding has reached Home Assistant: without the LAN that is the first half minute.
+- Ruling: again no code was changed. The limit of the pump now says what can happen in each direction and no longer promises the exact case. The exact rules are in DEV.md ("Feeding timer"). The early end is a known limit, and a change to the code for it is in [section 7](#7-not-checked-and-still-owed). Its known cases are in [section 5](#5-known-limits).
 - Kept as a limit: `limits-b16` F1, N2 and N5, see [reviews.md](reviews.md#declined-findings). The other eleven findings were corrected in the texts, and in one test.
-- The corrected texts have not been read by a reviewer yet.
+- The corrected texts are commit 0e0e595.
+
+**The reading of the corrections on commit 0e0e595**
+
+- One reviewer, with the real coordinator, sensor, buttons and tank poll, a model pump, cloud and tank, and the same three clocks.
+- Result: 0 blockers, 2 shoulds, 6 nits, all about texts.
+- What held: the point about the pump in README.md under "Clock of Home Assistant set during a feeding", in every run. In 4,000 random feedings with one to three clock changes or sleeps, none ended later than by the steps back and the sleeps together, and none earlier than by the steps forward. *Resume pumps* worked in 12 of 12 cases after a dropped timer or a step back. The numbers, the links and the added assertion were right.
+- Both shoulds were in this file. Section 5 named one case of the early end as the only known one. A restart or a reload of Home Assistant after the step does it too, also with a working LAN, and so does a changed feeding duration (`texts-b17` F1). And the list of changes to the code in section 7 had three errors (`texts-b17` F2).
+- Ruling: no code was changed. Section 5 now names the known cases and says that there can be more. The list in section 7 now holds only what this reviewer measured, with each change made alone in a copy.
+- All eight findings were corrected in the texts. Nothing was declined.
+- The corrections have not been read by a reviewer yet.
 
 ## 5. Known limits
 
@@ -204,12 +215,12 @@ Each line says what you see, then the way out.
 - **Slow cloud.** If the cloud shows the old mode for more than 30 s after the start, the timer is dropped. Press *Resume pumps*.
 - **LAN lost after the pump told a countdown there.** The countdown and the feeding duration of the cloud are not used, because they can be old ones. The planned end stays.
 - **LAN down since the start.** The end follows the countdown in the cloud once the 30 s polls show that it changes. Otherwise it is the feeding duration plus 15 s.
-- **Feeding time remaining without the LAN.** In a feeding started from Home Assistant it shows only a countdown that the pump told over the LAN during it, and unknown without one. So it is also unknown when the cloud's countdown would be right. In a feeding started on the phone, and in one whose timer Home Assistant has dropped (the limits "Restart" and "Slow cloud" above, and the clock below), it shows the countdown in the cloud, or the last one that the pump told over the LAN if that is newer than the cloud's copy, while the LAN is away and after the LAN is back until the pump tells a new one. Either can be an old one that stands still: look in the app.
+- **Feeding time remaining without the LAN.** In a feeding started from Home Assistant it shows only a countdown that the pump told over the LAN during it, and unknown without one. So it is also unknown when the cloud's countdown would be right. In a feeding started on the phone, and in one whose timer Home Assistant has dropped (the limits "Restart" and "Slow cloud" above, and the clock below), it can show the countdown in the cloud, or the last one that the pump told over the LAN if that is newer than the cloud's copy, until the pump tells a new one over the LAN. Either can be an old one that stands still: look in the app.
 - **Clock of Home Assistant set, or its computer asleep, during a feeding.** The countdown that the pump tells over the LAN keeps correcting the planned end while it has time left. In between, and without the LAN, Home Assistant goes by its own clocks. What can happen then:
   - A clock set back, or a sleep, can end the feeding that much later. Sleeps add up.
-  - A clock set forward can end the feeding that much earlier, at worst right after its start. The pumps then start. The known case: the step comes before the first countdown of the feeding has reached Home Assistant: with the LAN that is the pump's first one, without the LAN the cloud's after up to half a minute, and later while neither answers.
-  - After a clock set forward by more than 10 minutes, or sleeps of more than 10 minutes in all, the timer can be dropped. In rare cases a smaller step drops it too: it shortens the 30 s of "Slow cloud" above, and it can make an old cloud copy count as newer than the pump's last word. A dropped timer means that Home Assistant does not end the feeding.
-  - After a clock set back, the stored end stays until that time of day comes. Home Assistant can then also end a later feeding that was started on the phone.
+  - A clock set forward can end the feeding that much earlier, at worst right after its start. The pumps then start. Known cases, and there can be more: the step comes before the first countdown of the feeding has reached Home Assistant (with the LAN that is the pump's first one, without the LAN the cloud's after up to half a minute, and later while neither answers); Home Assistant is restarted or reloaded after the step, or the restart itself brings the right time, and the pumps can then start at the restart, also with a working LAN; the pump reports a changed feeding duration after the step.
+  - After steps forward and sleeps of more than 10 minutes together, the timer can be dropped. In rare cases less is enough: a step shortens the 30 s of "Slow cloud" above, and it can make an old cloud copy count as newer than the pump's last word. A dropped timer means that Home Assistant does not end the feeding.
+  - After a clock set back, the stored end can stay after the feeding is over, for about as long as the clock was set back, if the pump told no new countdown. Home Assistant can then end a feeding that is started on the phone in that time.
 
   After a clock change or a sleep, look whether the pumps run again when the feeding should be over. If not, press *Resume pumps*. The rules behind this are in [DEV.md](../../DEV.md), "Feeding timer".
 
@@ -217,7 +228,7 @@ Each line says what you see, then the way out.
 
 - **A feeding shorter than one 30 s poll** is never seen. The old end time stays until it has passed.
 - **Polling switched off.** Starting a feeding is refused. Switch on "Enable polling for updates".
-- **Slow cloud.** If the cloud still shows the tank's old run mode a minute or more after the start (two polls in a row), the stored end is dropped, and a start that shows up later is taken for somebody else's feeding. Home Assistant does not end it. Set the run mode to *Normal*.
+- **Slow cloud.** If the cloud still shows the tank's old run mode for about 50 s or more after the start (two polls in a row; from 30 s if the start showed an error), the stored end is dropped, and a start that shows up later is taken for somebody else's feeding. Home Assistant does not end it. Set the run mode to *Normal*.
 - **A longer feeding started on the phone** during a feeding from here ends 35 to 60 s early. The pumps then start early. To avoid it, start feedings from one place only.
 - **Clock of Home Assistant set back during a feeding.** Set back by less than the feeding has run so far, the feeding ends that much later. Set back by more, the tank's own countdown decides from the next poll on: the feeding ends 35 to 60 s early, or at the first poll at which the tank has not answered with a new countdown, which can be hours early for a long feeding. The pumps then start. To end a feeding yourself, set the run mode to *Normal*.
 - **Clock of Home Assistant set forward during a feeding.** The tank's own countdown decides from the poll at which the clock passes the planned end: the feeding ends 35 to 60 s early, or at the first poll from then on at which the tank has not answered with a new countdown. That is at most as much too early as the clock was set forward. The pumps then start. Start the feeding again.
@@ -264,7 +275,7 @@ Each line says what you see, then the way out.
 
 - **No real device, cloud account or server was used.** The only request to the vendor fetched the public lists of data points. Follow [First test on a real device](../../README.md#first-test-on-a-real-device).
 - **Astra round on the final commit: owed.** The tool that starts it did not start any task that day. All other reviewers of the last rounds were Claude models, so a second kind of model should look before a release.
-- **A reading of the corrected texts: owed.** The reading of f69f171 had four shoulds, all about texts and all answered in the texts. The corrected texts are in the commit after it, and nothing under `custom_components` changed since 2321688. A reviewer should read them against the code once more.
+- **A reading of the last corrections: owed.** The reading of 0e0e595 had two shoulds, both in this file and both answered here. The corrections are in the commit after it, and nothing under `custom_components` changed since 2321688. A reviewer should read them against the code once more.
 - **Aquarium 20 power.** Which value means "on" has to be checked on a real tank.
 - **The cloud's times.** The form and meaning of `updated_at` and `Date` come from the vendor's manual. It is not proven that `updated_at` moves with every report of a pump.
 - **Real lamps and tanks.** The bytes match the app's code. Nobody has seen a lamp or tank take them.
@@ -275,11 +286,11 @@ Each line says what you see, then the way out.
 
 **Changes to the code that would make a limit smaller**
 
-They were not made after the round on 2321688, so that the code stays the one that was reviewed. Each needs its own review. The first and the third were tried in a copy by a reviewer of f69f171; the second and the fourth were only read.
+They were not made after the round on 2321688, so that the code stays the one that was reviewed. Each needs its own design and review. The reviewer of 0e0e595 made each one alone in a copy, in its shortest form, and ran the seven test files around it. What is called measured below comes from those runs. Another form of a change can behave differently.
 
-- Aquarium system (`tg-b15` N1): in `_poll` of [`devices/tg.py`](../../custom_components/maxspect/devices/tg.py), take `over` out of `gone`. A feeding that shows up late after the clock was set past its end is then ended at the first poll that shows it, because nobody asked the tank for its countdown before then. So it is cut short in place of never ended. One assertion in `test_end_of_feeding_is_forgotten_after_it_passed` changes. The price: the stored end of a feeding that was never seen is kept for one more poll.
-- Timer of the pump (`docs-b15` F1): let `_plan_follow_up` in [`coordinator.py`](../../custom_components/maxspect/coordinator.py) look at the time of day again every minute, in place of one long wait. A sleep or a clock set back in the middle of a feeding then no longer loses the end. The price: the timer then goes by the time of day alone, so every clock set forward ends the feeding that much early unless a countdown corrects the end first. Today that happens only before the first countdown (next point). The L165 uses this function too, for the end of its moonlight preview, so that has to be checked as well.
-- Timer of the pump, early end (`limits-b16` F1): in `_rebuild_attrs` of [`coordinator.py`](../../custom_components/maxspect/coordinator.py), plan the timer again only when `remember` changed `_feeding_until`. The first countdown of a feeding, which is only noted, then no longer plans the timer from the time of day, and a clock set forward before it no longer ends the feeding early. A changed feeding duration would still do it. This change and the one before pull in two directions: one clock is safe against a sleep, the other against a step.
+- Aquarium system (`tg-b15` N1): in `_poll` of [`devices/tg.py`](../../custom_components/maxspect/devices/tg.py), take `over` out of `gone`. Measured: a feeding that shows up late after the clock was set past its end is then ended at the first or second poll that shows it. So it is cut short in place of never ended. One assertion in `test_end_of_feeding_is_forgotten_after_it_passed` changes. The price: the stored end of a feeding that was never seen is kept for one more poll.
+- Timer of the pump, by the time of day (`docs-b15` F1): let `_plan_follow_up` in [`coordinator.py`](../../custom_components/maxspect/coordinator.py) look at the time of day again every minute, in place of one long wait. Measured: a sleep of 300 or 800 s in the middle of a feeding then no longer delays or loses the end. A sleep to more than 10 minutes after the end still loses it, and a clock set back still delays the end by the step. The price: the timer then goes by the time of day alone, so a clock set forward ends the feeding that much early, or not at all if it passes the end by more than 10 minutes, unless a countdown corrects the end first. `test_feeding_ends_after_the_clock_was_set_back` failed with the reviewer's form of the change. The L165 uses this function too, for the end of its moonlight preview, so that has to be checked as well.
+- Timer of the pump, early end (`limits-b16` F1): in `_rebuild_attrs` of [`coordinator.py`](../../custom_components/maxspect/coordinator.py), plan the timer again only when `remember` changed `_feeding_until`. Measured: a clock set forward by 300 s two seconds after the start then no longer ends the feeding early, and no test of the seven files changes. The price: a step of 900 s at that moment goes from an early end to no end at all, and a sleep before the first countdown delays the end. It does not help after a restart or a reload, and not after a changed feeding duration. This change and the one before pull in two directions: one clock is safe against a sleep, the other against a step.
 - Sensor of the pump (`pump-b15a` F1): let `countdown_is_of_this_feeding` also ask `lan_status_available`. *Feeding time remaining* then shows no countdown from the cloud while the LAN is away. With the LAN up it still can, after a refresh or a new connection, until the pump tells its own. The price: it is unknown in every feeding without the LAN, also when the cloud's countdown is right, and the last assertion of `test_old_countdown_in_the_cloud_does_not_end_a_feeding_early` changes.
 
 **Follow-ups outside this work, the same on main**
@@ -317,5 +328,5 @@ python3 -m pytest tests/ -v
 ```
 
 - Add each later round and its rulings to [reviews.md](reviews.md), in the same commit as its fixes. Add new limits to section 5 here.
-- Next: a reading of the corrected texts in the commit after f69f171, the Astra round, then a first test on a real device.
+- Next: a reading of the corrections in the commit after 0e0e595, the Astra round, then a first test on a real device.
 - The branch `feat/apk-parity` is not pushed and not merged. It waits for the owner's decision.
