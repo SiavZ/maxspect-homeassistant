@@ -113,6 +113,8 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         self._mode_sent_at: float = -1
         # The mode of the pump that the pump or a poll of the cloud told last, and when.
         self._told_mode: tuple[float, int | None] = (-1, None)
+        # When the cloud last heard from the pump, by its last answer (epoch seconds).
+        self._cloud_heard_at: float | None = None
         self._mode_read: asyncio.Task[dict[str, Any]] | None = None
         self._cancel_follow_up: CALLBACK_TYPE | None = None
         self._shown_info: dict[str, str] = {}
@@ -681,6 +683,12 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
     async def _async_cloud_attrs(self) -> dict[str, Any]:
         await self._ensure_cloud_ready()
         data = await self.cloud.async_get_device_status(did=self._cloud_did)
+        heard = data.get("updated_at")
+        try:
+            # Seconds since 1970 by the manual of the cloud. A number written as text counts too.
+            self._cloud_heard_at = float(heard) if type(heard) in (int, float, str) and float(heard) > 0 else None
+        except ValueError:
+            self._cloud_heard_at = None
         return {
             name: value for name, value in (data.get("attr") or {}).items() if name not in SECRET_NAMES
         }
@@ -759,6 +767,11 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         newer = self._held.keys() | self._newer_than_cloud(_mode_from_report(attrs), started)
         if not everything:
             newer |= self.client.received_attribute_names - self._unreported
+        # A pump without a connection to the cloud leaves old values there. What it told here clearly later
+        # stays, an off or a feeding in the old copy included.
+        if self._cloud_heard_at:
+            now, lead = time.monotonic(), time.time() - self._cloud_heard_at - _WRITE_COOLDOWN
+            newer |= {name for name, when in self._pushed_at.items() if now - when < lead}
         if "Mode" in newer:
             newer.add("Bak24")  # it has a mode too
         attrs = self.client.apply_attributes({key: value for key, value in attrs.items() if key not in newer})

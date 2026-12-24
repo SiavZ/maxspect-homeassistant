@@ -346,6 +346,27 @@ async def test_refresh_asks_the_cloud_for_what_the_pump_leaves_out(coordinator, 
     assert coordinator.attrs["Manual"][6] == 9
 
 
+@pytest.mark.parametrize("fallback", [True, False])
+@pytest.mark.parametrize(("heard", "pump_b", "minutes", "mode"), [(-3600, 9, 30, 1), (100, 3, 5, 3)])
+async def test_cloud_copy_from_before_the_pump_told_it_does_not_replace_that(
+    freezer, coordinator, lan, fallback, heard, pump_b, minutes, mode
+):
+    """A pump without a connection to the cloud leaves old values there. With one, a change on the phone counts."""
+    told = time.time()
+    report_manual(coordinator, "06000105000109")
+    coordinator.client._process_push(bytes.fromhex("14000000080000" "1e"))
+    freezer.tick(300)
+    coordinator.client.received_attribute_names = set()  # a new connection, and the pump repeats nothing
+    form = int if fallback else str  # the manual of the cloud shows a number and calls it text
+    coordinator.cloud.async_get_device_status.return_value = {
+        "updated_at": form(int(told + heard)), "attr": {"Mode": 3, "Time_Feed": 5, **manual("06000105000003")},
+    }
+    await coordinator.async_seed_from_cloud(fallback=fallback)
+    attrs = coordinator.attrs
+    assert (attrs["Manual"][6], attrs["Time_Feed"], attrs["Mode"]) == (pump_b, minutes, mode)
+    assert coordinator.saved_settings["Time_Feed"] == minutes
+
+
 async def test_value_set_back_over_the_lan_is_known(freezer, coordinator, lan):
     """It is the one from before a write through the cloud, but the pump just confirmed it."""
     coordinator.client._process_push(bytes.fromhex("14000000080000" "1e"))
@@ -354,6 +375,7 @@ async def test_value_set_back_over_the_lan_is_known(freezer, coordinator, lan):
     await press(coordinator, "feeding_duration", 5)
     freezer.tick(4)
     await press(coordinator, "feeding_duration", 30)
+    assert coordinator.attrs["Time_Feed"] == 30  # not the 5 that is still held
     freezer.tick(30)
     coordinator.async_update_listeners()
     assert coordinator.attrs["Time_Feed"] == coordinator.saved_settings["Time_Feed"] == 30

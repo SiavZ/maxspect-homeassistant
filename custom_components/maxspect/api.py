@@ -120,7 +120,10 @@ def changed_elsewhere(
         and not any(_report_confirms(name, one, reported[name]) for one in (value, *seen))
     ]
     if names:
-        return f"{', '.join(names)} was changed somewhere else at the same time. Nothing more was sent."
+        return (
+            f"{', '.join(names)} was changed somewhere else at the same time. Nothing more was sent. "
+            'If this is refused every time, press "Refresh schedule and settings".'
+        )
     return None
 
 

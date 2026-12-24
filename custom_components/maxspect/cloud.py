@@ -324,5 +324,5 @@ class GizwitsCloudClient:
         attrs = data.get("attr")
         if attrs is not None and not isinstance(attrs, dict):
             raise GizwitsCloudError("The cloud gave an answer that cannot be read.")
-        _LOGGER.debug("Cloud status: %s", ", ".join(attrs or ()))
+        _LOGGER.debug("Cloud status, updated_at %r: %s", data.get("updated_at"), ", ".join(attrs or ()))
         return data
