@@ -87,15 +87,15 @@ The code for the ICV6 controller was not touched.
 
 | What | Count |
 |---|---|
-| Rounds with a result | 91 |
+| Rounds with a result | 102 |
 | Attempts without a result | At least 28 |
-| Blockers / shoulds / nits | 62 / 137 / 202 |
-| Findings declined | 54 in whole, 5 in part |
-| Findings fixed | About 340. No file counts them: this is a subtraction, and it includes findings solved by a text or kept as a limit |
+| Blockers / shoulds / nits | 62 / 139 / 218 |
+| Findings declined | 56 in whole, 6 in part |
+| Findings fixed | About 355. No file counts them: this is a subtraction, and it includes findings solved by a text or kept as a limit |
 
 The severity count leaves out five early rounds whose severity was not recorded. [reviews.md](reviews.md) has the list and says what the words mean.
 
-13 of the 91 rounds checked the reports about the app, before any code was written. 5 were done by Astra (gpt-6.3-astra). The hidden cases of the `camp` rounds are kept outside the project, so that later reviewers can use them again.
+13 of the 102 rounds checked the reports about the app, before any code was written. 5 were done by Astra (gpt-6.3-astra). The hidden cases of the `camp` rounds are kept outside the project, so that later reviewers can use them again.
 
 **Tests**
 
@@ -104,11 +104,12 @@ The severity count leaves out five early rounds whose severity was not recorded.
 | Before the work, 45683a3 | 522 passed |
 | 2470ad6 | 1933 passed |
 | d889648, with the fixes of the round on 2470ad6 | 1948 passed |
-| The commit after d889648, with the fixes of the closing round | 1971 passed |
+| 968833a, with the fixes of the closing round on d889648 | 1971 passed |
+| The commit after 968833a, with the fixes of the round on it | 1986 passed |
 
 The suite runs on Python 3.12 with Home Assistant 2024.12.5 and on Python 3.14 with Home Assistant 2026.10.0b0.
 
-**Deliberate breaks.** Each fix of the seven fix rounds up to 2470ad6 was undone once. A test noticed 176 of 208 at once (both sums were added up for this file). For the others a test was added, or the code made no difference. For the fixes of the round on 2470ad6, the first run had 22 breaks and the tests missed 3. One test did not really change the time zone, one check of a test was too weak, and one condition in the code was not needed. The test and the check were corrected and the condition was removed. In the second run the tests noticed all 22. For the closing round on d889648 there were 28 breaks: each fix undone once, and the breaks that its reviewers had found unnoticed. The tests noticed all 28 in the first run.
+**Deliberate breaks.** Each fix of the seven fix rounds up to 2470ad6 was undone once. A test noticed 176 of 208 at once (both sums were added up for this file). For the others a test was added, or the code made no difference. For the fixes of the round on 2470ad6, the first run had 22 breaks and the tests missed 3. One test did not really change the time zone, one check of a test was too weak, and one condition in the code was not needed. The test and the check were corrected and the condition was removed. In the second run the tests noticed all 22. For the closing round on d889648 there were 28 breaks: each fix undone once, and the breaks that its reviewers had found unnoticed. The tests noticed all 28 in the first run. For the round on 968833a there were 19 breaks of the same two kinds. The first run missed 2: one new test checked nothing, because the pause it waited with was replaced by its own patch, and a countdown from the cloud during a feeding started on the phone had no test. Both were corrected, and the tests then noticed all 19.
 
 **The round on commit 2470ad6**
 
@@ -128,7 +129,17 @@ The suite runs on Python 3.12 with Home Assistant 2024.12.5 and on Python 3.14 w
 - All shoulds are fixed in the commit after d889648. One finding was declined (`camp7-cases-aqua` N1).
 - The dispute about a lock around `async_connect` was measured. The finding stays declined, see [reviews.md](reviews.md#disputed).
 - The demo rule and the example dashboard, only read before, were run in a test Home Assistant.
-- Because this round had shoulds, the loop has not ended: one more closing round follows on the new commit.
+- Because this round had shoulds, one more round followed on the new commit, 968833a.
+
+**The round on commit 968833a**
+
+- Eleven reviewers. Five had one area each: the end of a feeding and the countdown of the pump; its known run mode, models and refresh; the feeding of the Aquarium system and the clock; the documentation; and the whole branch. Six did the hidden cases, the comparison with the app and the search for any fault again.
+- Result: 0 blockers, 2 shoulds, 16 nits.
+- The two shoulds. The rule of the round before for a clock set back during a feeding of the Aquarium system worked only for a step of about the whole feeding, and the text of the limit promised more. And *Feeding time remaining* of the pump could show the countdown of an earlier feeding from the cloud.
+- Both are fixed in the commit after 968833a, together with two regressions of the round before that were nits: a feeding of the Aquarium system that was given up when the clock was set back before its first poll, and a refresh that cut the LAN connection under a write during an unload.
+- Declined, kept as a limit or noted as a follow-up: `pump-b14b` N2, `camp8-bugs-cross` N1 and N2, `camp8-cases-gyre` N1, see [reviews.md](reviews.md#declined-findings).
+- `outside-r11` compared with the app's code what the round before had left open: `adjust_schedule` in about 120,000 random cases, `adjust_brightness`, the mood light, the moonlight, the single writes, and every custom day of the E8 in steps of 5 minutes.
+- Because this round had shoulds too, the loop has not ended: one more closing round follows on the new commit.
 
 ## 5. Known limits
 
@@ -157,6 +168,7 @@ Each line says what you see, then the way out.
 - **Pump started by hand while both connections were down.** The old "off" or "feeding" stays until the pump sends its first values.
 - **Edit on the phone within 8 s after a mode change from here.** It is seen only when the pump reports it.
 - **No answer from the cloud to a write.** An error is shown and the old value stays on the screen, although the device may have taken the new one. Look at the device or wait for the next poll.
+- **Model choice that the cloud refused.** It stays expected. If the pump later reports that model once by mistake, the model sensor follows it until a reload. Reload the integration.
 - **Power on is slower.** It can take up to 15 s longer than on main, because Home Assistant first asks the cloud whether the pump is feeding. Power off never waits for that.
 
 ### Gyre pump: feeding
@@ -164,15 +176,18 @@ Each line says what you see, then the way out.
 - **Nobody confirmed the start.** The error says that the pumps may pause and that Home Assistant will not start them again. Press *Resume pumps*.
 - **Restart during a feeding with the LAN away.** If the cloud has an old "running" or "off", the timer is lost for good. Press *Resume pumps*. If Home Assistant shows the pump as off, turn it on instead.
 - **Slow cloud.** If the cloud shows the old mode for more than 30 s after the start, the timer is dropped. Press *Resume pumps*.
-- **LAN lost after the pump told a countdown there.** The countdown of the cloud is not used, because it can be an old one. The planned end stays, and *Feeding time remaining* shows unknown until the pump tells a countdown over the LAN again.
+- **LAN lost after the pump told a countdown there.** The countdown and the feeding duration of the cloud are not used, because they can be old ones. The planned end stays.
 - **LAN down since the start.** The end follows the countdown in the cloud once the 30 s polls show that it changes. Otherwise it is the feeding duration plus 15 s.
+- **Feeding time remaining without the LAN.** In a feeding started from Home Assistant it shows only a countdown that the pump told over the LAN during it, and unknown without one. So it is also unknown when the cloud's countdown would be right.
+- **Clock of Home Assistant set forward, or its computer asleep, during a feeding.** More than 10 minutes after the end of the feeding the timer is dropped, and Home Assistant does not end the feeding. Press *Resume pumps*. A clock set back in the last seconds of a feeding ends it that much later.
 
 ### Aquarium system
 
 - **A feeding shorter than one 30 s poll** is never seen. The old end time stays until it has passed.
 - **Polling switched off.** Starting a feeding is refused. Switch on "Enable polling for updates".
 - **A longer feeding started on the phone** during a feeding from here ends 35 to 60 s early. The pumps then start early. To avoid it, start feedings from one place only.
-- **Clock of Home Assistant set back during a feeding.** Set back by less than the feeding has run so far, the feeding ends that much later. Set back by more, the tank's own countdown decides: the feeding ends 60 to 90 s early, or at the next poll if the tank tells no countdown. To end it yourself, set the run mode to *Normal*.
+- **Clock of Home Assistant set back during a feeding.** Set back by less than the feeding has run so far, the feeding ends that much later. Set back by more, the tank's own countdown decides from the next poll on: the feeding ends 35 to 60 s early, or at the next poll if the tank tells no countdown. To end it yourself, set the run mode to *Normal*.
+- **Clock of Home Assistant set forward during a feeding.** The feeding ends 35 to 60 s early, or at the next poll while the tank has told no countdown, for example right after the start. The pumps then start. Start the feeding again.
 
 ### Aquarium 20
 
@@ -186,6 +201,7 @@ Each line says what you see, then the way out.
 - **L165 off.** The off mode comes from the lamp's list of modes and was not checked on a lamp. Look at the lamp the first time.
 - **L165 moonlight preview.** The stop is sent once. If it is lost, the preview goes on until the next change of the moonlight, and the log says so. Change the moonlight to end it.
 - **Photo light of L260/L265/L290 and E8.** The app overwrites it when you open the light there in Photo mode. Change to Manual or Auto first.
+- **Turning off a whole area while the demo or a preview of a light runs** can show "Stop it first" for that light, because its other switches are refused then. The light still goes off. Stop the demo first.
 
 ### Cloud
 
@@ -212,20 +228,20 @@ Each line says what you see, then the way out.
 
 - **No real device, cloud account or server was used.** The only request to the vendor fetched the public lists of data points. Follow [First test on a real device](../../README.md#first-test-on-a-real-device).
 - **Astra round on the final commit: owed.** The tool that starts it did not start any task that day. All other reviewers of the last rounds were Claude models, so a second kind of model should look before a release.
-- **One more closing round: owed.** The round on d889648 had shoulds, so its fixes need a review on the commit after it.
+- **One more closing round: owed.** The round on 968833a had shoulds, so its fixes need a review on the commit after it.
 - **Aquarium 20 power.** Which value means "on" has to be checked on a real tank.
 - **The cloud's times.** The form and meaning of `updated_at` and `Date` come from the vendor's manual. It is not proven that `updated_at` moves with every report of a pump.
 - **Real lamps and tanks.** The bytes match the app's code. Nobody has seen a lamp or tank take them.
 - **L165.** The off mode, the firmware version, and the second key on a European account. The European server did not know the data points of that key.
 - **CI.** The Python 3.14 job may be red, because the workflow does not pin `habluetooth`. This was not checked on CI.
-- **Not compared byte for byte with the app in the round on d889648.** The results of `adjust_schedule` and `adjust_brightness`, a few single writes of the E8 and the L260/L290 (parts of the mood light, moonlight on, lunar cycle off, the two auto switches of the E8), and a custom day of the E8 that goes over midnight.
 - **One refused edit** in a random run of `outside-r7` was not traced. A refusal is the safe side.
 - **Not looked at.** The iOS app, and the ICV6 files, which are the same as on main.
 
 **Follow-ups outside this work, the same on main**
 
-- Home Assistant 2026.10 warns that `via_device`, as the ICV6 entities use it ([`entity.py`](../../custom_components/maxspect/entity.py)), stops working in 2027.8.0.
+- Home Assistant 2026.10 warns that `via_device`, as the ICV6 entities use it ([`entity.py`](../../custom_components/maxspect/entity.py)), stops working in 2027.8.0. On the beta 2026.10.0b0 it is an error already in one case: after the entity id of an ICV6 entity was renamed, the entity has no state until the entry is reloaded (`camp8-cases-gyre` N1). The new name of the field is `via_device_id`.
 - `strings.json` has no key `icv6_schedule`, which [`sensor.py`](../../custom_components/maxspect/sensor.py) uses. `translations/en.json` has it.
+- One broken LAN frame can leave the pump's LAN client out of step, until a reload or until the pump closes the connection: `_listen_loop` in [`api.py`](../../custom_components/maxspect/api.py) reads on after a wrong frame start. The status then comes from the cloud. `camp8-bugs-cross` N2 names a fix of two lines (count a wrong frame start as a lost connection). It was not made here, because no real pump is known to do this and the change could not be tried on one.
 
 ## 8. Mistakes during the work
 
@@ -237,7 +253,7 @@ Each line says what you see, then the way out.
 - **Two Astra rounds did not happen.** `astra-r6` was stopped because the owner wanted only Opus 5.6 for a time. `astra-r9` never started.
 - **Refused by the safety check.** The automatic check refused some edits and test runs. They were not forced through. The owner approved them, and they were done later.
 - **Untrue texts found outside the approved files.** They were in `DEV.md` and in two files under `.github`. They were left alone at first, and corrected after the owner asked to document everything.
-- **Helper files in the temporary folder.** Three reviewers wrote one there and deleted it at once.
+- **Helper files in the temporary folder.** Four reviewers wrote one there and deleted it at once. The last one did not look first whether a file of that name was already there.
 - **Two wrong rulings.** The orchestrator's rulings on `c20-b1` F7 and `gyre-b1` F3 were wrong. Later rounds showed it, and both were withdrawn.
 
 ## 9. How to go on
@@ -256,5 +272,5 @@ python3 -m pytest tests/ -v
 ```
 
 - Add each later round and its rulings to [reviews.md](reviews.md), in the same commit as its fixes. Add new limits to section 5 here.
-- Next: one more closing round on the commit after d889648, the Astra round, then a first test on a real device.
+- Next: one more closing round on the commit after 968833a, the Astra round, then a first test on a real device.
 - The branch `feat/apk-parity` is not pushed and not merged. It waits for the owner's decision.

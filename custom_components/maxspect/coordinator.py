@@ -798,8 +798,8 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             }
         if self._memory.get("_feeding_until") and "Countdown_Feed" in self._pushed_at:
             # The end of the feeding started here follows the countdown that the pump told during it. The cloud
-            # can still have the one of an earlier feeding, in a copy that is new otherwise.
-            newer.add("Countdown_Feed")
+            # can still have the one of an earlier feeding, or an old duration, in a copy that is new otherwise.
+            newer |= {"Countdown_Feed", "Time_Feed"}
             if everything:
                 state.generic_attrs.pop("Countdown_Feed", None)  # without the LAN it would stand still
         if "Mode" in newer:
@@ -888,6 +888,11 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         if changed:
             self._save_soon()
 
+    @property
+    def countdown_is_of_this_feeding(self) -> bool:
+        """In a feeding started here only a countdown that the pump told during it: the cloud can have an older one."""
+        return not self._memory.get("_feeding_until") or "Countdown_Feed" in self._pushed_at
+
     def current_program_entry(self) -> dict | None:
         state = self.client.state
         if state.mode == 0:
@@ -925,10 +930,15 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                 self.async_set_updated_data(self.client.state)
                 raise UpdateFailed(f"Program refresh failed: {err}") from err
             finally:
-                # It may have connected after the unload: do not leave that connection open.
-                if self._shutdown_requested:
-                    await self.client.async_disconnect()
+                await self._async_close_after_unload()
             self.async_set_updated_data(self.client.state)
+
+    async def _async_close_after_unload(self) -> None:
+        """A request that outlives the unload can have connected after it: do not leave that connection open."""
+        if self._shutdown_requested:
+            # Not under a write that the unload waits for.
+            async with self._control_lock:
+                await self.client.async_disconnect()
 
     async def async_set_power(self, on: bool) -> None:
         """Turn the device on or off."""
@@ -951,6 +961,8 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
                     _LOGGER.warning("LAN unavailable during command cooldown: %s", err)
                     return self.client.state
                 return await self._async_cloud_fallback(err)
+            finally:
+                await self._async_close_after_unload()  # an update asked for by hand
         await self._async_poll_cloud()
         return self.client.state
 

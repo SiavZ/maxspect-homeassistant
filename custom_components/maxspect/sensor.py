@@ -199,6 +199,8 @@ class MaxspectFeedRemainingSensor(MaxspectEntity, SensorEntity):
         # The controller retains the last countdown after resuming.
         if self.coordinator.data.mode != 2:
             return 0
+        if not self.coordinator.countdown_is_of_this_feeding:
+            return None
         return decode_feed_countdown(self.coordinator.data.generic_attrs.get("Countdown_Feed"))
 
     @property

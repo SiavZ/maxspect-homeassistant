@@ -37,9 +37,11 @@ then selected non-boolean values in schema order. There is no separate
 fixed-offset full-status parser. Partial reports preserve previously received
 fields. Valid model identities are initialized independently for A and B.
 
-LAN mode writes require a matching fresh mode-bearing report. On and Exit Feed
-can finish in Manual (`0`), Programming (`1`), or On (`5`). A timestamp-only
-report cannot confirm a command. Cloud control is a fallback on LAN failure;
+A LAN mode write is confirmed by a report with the matching mode. If the pump
+already reported that mode on this connection, any traffic after the write is
+enough, because the pump does not repeat it. Otherwise a timestamp-only report
+cannot confirm a command. On and Exit Feed can finish in Manual (`0`),
+Programming (`1`), or On (`5`). Cloud control is a fallback on LAN failure;
 healthy Gyre LAN status does not cause routine cloud reads.
 
 The remaining sections preserve historical captures. Examples labeling

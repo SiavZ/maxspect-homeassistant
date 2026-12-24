@@ -113,10 +113,12 @@ def _countdown(attrs: Attrs) -> str:
 def _feeding_is_over(attrs: Attrs) -> bool:
     """The time of a feeding started here has passed, with room for one more answer about the time left.
 
-    Or more time is left than the feeding lasts: the clock of Home Assistant was set back.
+    Or more time is left than the feeding lasts: the clock of Home Assistant was set back. That counts once the tank
+    showed the feeding. Before that there is no countdown of it to go by, and its start can still be on the way.
     """
     until, now = attrs.get("_feeding_until", 0), dt_util.utcnow().timestamp()
-    return 0 < until <= now - 45 or until > now + attrs.get("_feeding_seconds", 72 * 300)
+    back = attrs.get("_feeding_seen") and until > now + attrs.get("_feeding_seconds", 72 * 300)
+    return 0 < until <= now - 45 or bool(back)
 
 
 def _poll(attrs: Attrs) -> dict[str, Any] | None:
@@ -140,7 +142,8 @@ def _poll(attrs: Attrs) -> dict[str, Any] | None:
             left = _seconds("Countdown_Feed", _FEEDING)(attrs)
             if left is None or left <= 90 or _countdown(attrs) == attrs.get("_countdown_before"):
                 return {"Mode_Run": _NORMAL}
-            return {"Countdown_Feed": _ASK_TIME, "_countdown_before": _countdown(attrs)}
+            # Over stays over: a clock that was set back catches up with the stored end again.
+            return {"Countdown_Feed": _ASK_TIME, "_countdown_before": _countdown(attrs), "_feeding_until": 1}
         if mode == _FEEDING and not seen:
             return {"Countdown_Feed": _ASK_TIME, "_feeding_seen": True}
     return {

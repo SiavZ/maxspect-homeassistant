@@ -318,7 +318,7 @@ def test_feeding_ends(at) -> None:
     for left in (bytes([0, 0, 1, 31]), bytes([0, 5, 59, 0])):
         phone = feeding | {"Countdown_Feed": left}
         asked = poll(phone)
-        assert asked == ask | {"_countdown_before": left.hex()}
+        assert asked == ask | {"_countdown_before": left.hex(), "_feeding_until": 1}
         # The same time left at the next poll: the tank answered only once, so it was no new one
         assert poll(phone | {"_countdown_before": left.hex()}) == {"Mode_Run": 0}
     # Somebody ended it and started a water change, or turned the tank off
@@ -334,9 +334,24 @@ def test_feeding_ends_after_the_clock_was_set_back(at) -> None:
     at(45)
     assert poll(feeding | {"Countdown_Feed": bytes([0, 0, 9, 15])}) == ask
     at(45 - 3 * 3600)
-    assert poll(feeding | {"Countdown_Feed": bytes([0, 0, 9, 15])}) == ask | {"_countdown_before": "0000090f"}
+    noted = poll(feeding | {"Countdown_Feed": bytes([0, 0, 9, 15])})
+    assert noted == ask | {"_countdown_before": "0000090f", "_feeding_until": 1}
     for left in (bytes([0, 0, 1, 30]), None):
         assert poll(feeding | {"Countdown_Feed": left}) == {"Mode_Run": 0}
+    # Before the tank showed the feeding it has no countdown of it, and the start can still be on its way
+    unseen = feeding | {"_feeding_seen": False}
+    assert poll(unseen | {"Countdown_Feed": bytes([0, 0, 5, 0])}) == ask | {"_feeding_seen": True}
+    assert poll(unseen | {"Mode_Run": 0}) == {"_feeding_missed": True}
+    # A step of a minute counts too. The length is the one at the start, not the one that the tank has now.
+    at(45 - 60)
+    longer = FEED[:1] + b"\x48" + FEED[2:]
+    assert poll(feeding | {"Manual_Feed": longer, "Countdown_Feed": bytes([0, 0, 14, 15])}) == noted | {
+        "_countdown_before": "00000e0f"
+    }
+    # The clock catches up with the stored end: the countdown still decides
+    at(300)
+    assert poll(feeding | {"Countdown_Feed": bytes([0, 0, 1, 30])}) == ask
+    assert poll(feeding | noted | {"Countdown_Feed": bytes([0, 0, 1, 30])}) == {"Mode_Run": 0}
     # A feeding stored by an older version has no duration: the longest one that a tank can have counts
     old = {name: value for name, value in feeding.items() if name != "_feeding_seconds"}
     at(45 - 5 * 3600)

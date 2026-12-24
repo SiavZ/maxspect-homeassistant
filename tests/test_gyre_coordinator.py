@@ -347,17 +347,52 @@ async def test_refresh_asks_the_cloud_for_what_the_pump_leaves_out(coordinator, 
 
 
 @pytest.mark.parametrize("unloaded", [True, False])
-async def test_refresh_that_outlives_the_unload_closes_its_connection(coordinator, lan, unloaded):
+@pytest.mark.parametrize("fails", [True, False])
+@pytest.mark.parametrize("by_hand", [True, False])
+async def test_request_that_outlives_the_unload_closes_its_connection(coordinator, lan, unloaded, fails, by_hand):
+    """The refresh button, and an update asked for by hand. Both open a connection when there is none."""
     async def request():
-        coordinator._shutdown_requested = unloaded  # the refresh opens a connection when there is none
+        coordinator._shutdown_requested = unloaded
+        if fails:
+            raise DOWN
+        return coordinator.client.state
 
     disconnect = coordinator.client.async_disconnect = AsyncMock()
+    coordinator.cloud.async_get_device_status.return_value = {"attr": {"Mode": 1}}
+    name = "async_request_status" if by_hand else "async_request_full_status"
     with (
-        patch.object(coordinator.client, "async_request_full_status", side_effect=request),
+        patch.object(coordinator.client, name, side_effect=request),
         patch("custom_components.maxspect.coordinator.asyncio.sleep", AsyncMock()),
     ):
-        await coordinator.async_refresh_program()
+        if by_hand:
+            await coordinator._async_update_data()
+        elif fails:
+            with pytest.raises(HomeAssistantError, match="Program refresh failed"):
+                await coordinator.async_refresh_program()
+        else:
+            await coordinator.async_refresh_program()
     assert disconnect.await_count == unloaded
+
+
+@pytest.mark.parametrize("by_hand", [True, False])
+async def test_request_that_outlives_the_unload_leaves_a_running_write_its_connection(coordinator, lan, by_hand):
+    """The unload waits for that write, and the pump's confirmation of it comes over this connection."""
+    disconnect = coordinator.client.async_disconnect = AsyncMock()
+    coordinator._shutdown_requested = True
+    request = coordinator._async_update_data if by_hand else coordinator.async_refresh_program
+    pause = asyncio.sleep  # the real one: the patch below replaces it for the test too
+    with (
+        patch.object(coordinator.client, "async_request_status", AsyncMock(return_value=coordinator.client.state)),
+        patch.object(coordinator.client, "async_request_full_status", AsyncMock()),
+        patch("custom_components.maxspect.coordinator.asyncio.sleep", AsyncMock()),
+    ):
+        async with coordinator._control_lock:
+            task = asyncio.ensure_future(request())
+            for _ in range(50):
+                await pause(0)
+            assert not task.done() and not disconnect.await_count
+        await task
+    assert disconnect.await_count == 1
 
 
 @pytest.mark.parametrize("fallback", [True, False])
@@ -1238,13 +1273,34 @@ async def test_model_written_through_the_cloud_is_accepted_when_reported(hass, c
     assert coordinator.client.state.model_a == 1
 
 
-async def test_model_that_the_pump_reports_before_the_cloud_answers_is_accepted(hass, coordinator, lan):
+@pytest.mark.parametrize("local_control", [True, False])
+@pytest.mark.parametrize("answer", [True, False])
+async def test_model_that_the_pump_reports_before_the_cloud_answers_is_accepted(
+    hass, coordinator, lan, local_control, answer
+):
+    """Also when no answer comes at all: the pump can have taken the model."""
+    hass.config_entries.async_update_entry(
+        coordinator.config_entry, options={**coordinator.config_entry.options, "local_control": local_control}
+    )
     models = lambda *values: coordinator.client._process_push(bytes.fromhex("14000000300000") + bytes(values))
     models(1, 1)
     lan.errors = [DOWN]
     coordinator.cloud.async_get_device_status.return_value = {"attr": {"Mode": 5, "Model_A": 1, "Model_B": 1}}
-    coordinator.cloud.async_set_attrs.side_effect = lambda *args, **kwargs: models(1, 0)
-    await press(coordinator, "pump_b_model", "XF330CE")
+
+    async def write(*args, **kwargs):
+        if answer:
+            models(1, 0)
+        else:
+            raise GizwitsCloudError("no answer")
+
+    coordinator.cloud.async_set_attrs.side_effect = write
+    if answer:
+        await press(coordinator, "pump_b_model", "XF330CE")
+    else:
+        with pytest.raises(GizwitsCloudError):
+            await press(coordinator, "pump_b_model", "XF330CE")
+        models(1, 0)
+    assert lan.await_count == local_control
     assert coordinator.client.state.model_b == 0
 
 
@@ -1328,6 +1384,8 @@ async def test_missed_end_does_not_end_another_feeding(hass, freezer, coordinato
     (["14002000000000" "000a00", "14002000000000" "000900"], 9 * 60),
     (["14002000000000" "000500", "14002000000000" "000455", "14002000000000" "00041e"], 4 * 60 + 30),
     (["14002000000000" "000500", "14002000000000" "000400", "14002000000000" "001000"], 16 * 60),
+    # The first one is only noted: it can be left over, so the duration still counts
+    (["14002000000000" "000500", "14000000080000" "09"], 9 * 60),
     # From then on a new duration is for the next feeding
     (["14002000000000" "000500", "14002000000000" "000400", "14000000080000" "09"], 4 * 60),
     # These cannot be right
@@ -1346,17 +1404,21 @@ async def test_end_of_feeding_follows_the_pump(hass, freezer, coordinator, lan, 
     assert lan.await_args_list[1:] == [call({"Mode": 4})]
 
 
-async def test_old_countdown_in_the_cloud_does_not_end_a_feeding_early(freezer, coordinator, lan):
-    """The cloud can still have the countdown of an earlier feeding, in a copy that is new otherwise."""
+@pytest.mark.parametrize("told", [("000a00",), ("000a00", "000937")])
+async def test_old_countdown_in_the_cloud_does_not_end_a_feeding_early(freezer, coordinator, lan, told):
+    """The cloud can still have the countdown and the duration of an earlier feeding, in a copy that is new otherwise.
+
+    The pump's first countdown is only noted, so after one of them the duration still counts.
+    """
     shown = MaxspectFeedRemainingSensor(coordinator, "pump")
     coordinator.client._process_push(bytes.fromhex("14000000080000" "0a"))
     await coordinator.async_set_mode(2)
     freezer.tick(1)
-    for countdown in ("000a00", "000937"):
+    for countdown in told:
         coordinator.client._process_push(bytes.fromhex("14002000000000" + countdown))
     until = coordinator.attrs["_feeding_until"]
     freezer.tick(90)
-    cloud = {"age": 5, "attr": {"Mode": 2, "Countdown_Feed": "000300"}}
+    cloud = {"age": 5, "attr": {"Mode": 2, "Countdown_Feed": "000300", "Time_Feed": 5}}
     coordinator.cloud.async_get_device_status.return_value = cloud
     await coordinator.async_seed_from_cloud(fallback=True)
     assert coordinator.attrs["_feeding_until"] == until
@@ -1388,7 +1450,9 @@ async def test_feeding_without_the_lan_follows_the_countdown_of_the_cloud(
 
     The feeding is started through the cloud, or over a LAN that is lost right after the start.
     """
+    shown = MaxspectFeedRemainingSensor(coordinator, "pump")
     coordinator.client._process_push(bytes.fromhex("14002000000000" + earlier))
+    coordinator._memory["_countdown_before"] = "000455"  # noted in the feeding before this one
     freezer.tick(60)
     status = coordinator.cloud.async_get_device_status
     status.return_value = {"attr": {"Mode": 1, "Time_Feed": 10}}
@@ -1402,6 +1466,30 @@ async def test_feeding_without_the_lan_follows_the_countdown_of_the_cloud(
         await coordinator.async_seed_from_cloud(fallback=True)
         assert coordinator.attrs["_feeding_until"] - dt_util.utcnow().timestamp() == pytest.approx(left + 15, abs=1)
         assert coordinator.client.state.generic_attrs["Countdown_Feed"] == countdown
+        # Not shown: the first one can be old, and each one stands still until the cloud gets the next
+        assert coordinator.client.state.mode == 2 and shown.native_value is None
+    coordinator.client._process_push(bytes.fromhex("14002000000000" "000900"))
+    assert shown.native_value == 540
+
+
+async def test_countdown_of_the_cloud_is_shown_in_a_feeding_started_on_the_phone(coordinator, lan):
+    shown = MaxspectFeedRemainingSensor(coordinator, "pump")
+    coordinator.cloud.async_get_device_status.return_value = {"age": 1, "attr": {"Mode": 2, "Countdown_Feed": "000314"}}
+    await coordinator.async_seed_from_cloud(fallback=True)
+    assert coordinator.client.state.mode == 2 and shown.native_value == 200
+
+
+async def test_countdown_that_the_pump_tells_with_the_confirmation_of_the_start_counts(coordinator, lan):
+    shown = MaxspectFeedRemainingSensor(coordinator, "pump")
+    coordinator.client._process_push(bytes.fromhex("14002000000000" "000300"))  # of the feeding before
+
+    async def confirm(values):
+        for report in ("14000000040000" "02", "14002000000000" "000f00"):
+            coordinator.client._process_push(bytes.fromhex(report))
+
+    lan.side_effect = confirm
+    await coordinator.async_set_mode(2)
+    assert shown.native_value == 900
 
 
 async def test_countdown_noted_before_a_restart_is_not_the_one_to_compare_with(freezer, coordinator, lan):

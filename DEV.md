@@ -274,8 +274,12 @@ default: it would overwrite settings on the device. The user sees the text, and 
 
 **Feeding of the Aquarium system** (`devices/tg.py`). The start remembers the end and how long the feeding lasts
 (`_feeding_until`, `_feeding_seconds`). `_feeding_is_over` counts it as over 45 seconds after the end, and also when
-more time is left than the feeding lasts: then the clock of Home Assistant was set back. A feeding stored by an
-older version has no length; 6 hours, the longest feeding, is used for it.
+more time is left than the feeding lasts: then the clock of Home Assistant was set back. That second rule counts
+only once the tank showed the feeding (`_feeding_seen`): before that the tank has no countdown of it, and its start
+can still be on the way. From the first poll that finds a feeding over while the tank still feeds, the tank's
+countdown decides, and the stored end is set to 1: over stays over, also when the clock catches up with the old end.
+A clock set back by less than the feeding has run is not noticed, and the feeding then ends that much later. A
+feeding stored by an older version has no length; 6 hours, the longest feeding, is used for it.
 
 ---
 
@@ -345,15 +349,20 @@ feeding. For a feeding started here (`_feeding_until` is set):
 
 - The start forgets when the pump last told a countdown (`_pushed_at`), for a start over the LAN and through the
   cloud alike. So "the pump told a countdown" always means: since that start.
-- If the pump told one, the cloud's countdown is not taken. When the LAN gives no status and a poll uses the cloud,
-  the shown countdown is removed as well: the sensor is unknown and does not stand still. The planned end stays.
+- If the pump told one, the cloud's countdown and feeding duration are not taken: both can be old. When the LAN
+  gives no status and a poll uses the cloud, the shown countdown is removed as well: the sensor is unknown and does
+  not stand still. The planned end stays.
+- If the pump told none, the cloud's countdown is taken for the end (next point) but not shown: the sensor asks
+  `countdown_is_of_this_feeding`. The first one can be old, and each one stands still until the cloud gets the next.
 - The start empties `_countdown_before`. The first countdown that comes is only noted, because it can be an old one.
   Only a changed one sets the end. It is the same after a restart: `async_load_settings` drops the stored value.
 
 A feeding that only the cloud reports follows the cloud's countdown.
 
-**Unload during a refresh.** `async_shutdown` does not wait for `async_refresh_program`, which can open a new
-connection. So the refresh closes the connection itself at its end when a shutdown was asked for.
+**Unload during a request.** `async_shutdown` does not wait for `async_refresh_program` or for an update asked for
+by hand (`homeassistant.update_entity`). Both can open a new connection. So both close the connection themselves at
+their end when a shutdown was asked for (`_async_close_after_unload`). They take `_control_lock` for it: the unload
+waits for a write that runs, and the pump confirms that write over this connection.
 
 ---
 

@@ -10,9 +10,9 @@ The record of the work is in [README.md](README.md). This file lists the reviews
 - **B/S/N** is the number of blockers, shoulds and nits. "Not recorded" means that no file states it.
 - The orchestrator checked the findings in the code and decided on each: accepted, declined, or kept as a limit.
 
-**Who reviewed.** The research rounds, `outside-r7` to `r10`, `pump-b10`, `pump-b11` and all rounds on 2470ad6 and d889648 were done by reviewers with Opus 5.6. The `astra` rounds were done by Astra (gpt-6.3-astra). For the other rounds the model is not recorded. The rounds from `c20-b1` to `gyre-b3` were done by fresh Claude reviewers.
+**Who reviewed.** The research rounds, `outside-r7` to `r10`, `pump-b10`, `pump-b11` and all rounds on 2470ad6, d889648 and 968833a were done by reviewers with Opus 5.6. The `astra` rounds were done by Astra (gpt-6.3-astra). For the other rounds the model is not recorded. The rounds from `c20-b1` to `gyre-b3` were done by fresh Claude reviewers.
 
-**Names.** gyre and pump = Gyre pump, l165 = L165, mj2 = L260/L265/L290, e8 = E8, lights = all three lights, tg = Aquarium system, c20 = Aquarium 20, cloud = cloud client and setup, core = the shared layer, rest = everything but the pump, outside = the whole branch, clock = clock sync, docs = documentation. A `camp` round is one of several reviews that run at the same time on one commit: `cases` runs a fixed list of hidden cases, `order` compares with the app, `bugs` looks for any fault.
+**Names.** gyre and pump = Gyre pump, l165 = L165, mj2 = L260/L265/L290, e8 = E8, lights = all three lights, tg = Aquarium system (in `tg-b14`: its feeding and the clock), c20 = Aquarium 20, cloud = cloud client and setup, core = the shared layer, rest = everything but the pump, outside = the whole branch, clock = clock sync, docs = documentation. A `camp` round is one of several reviews that run at the same time on one commit: `cases` runs a fixed list of hidden cases, `order` compares with the app, `bugs` looks for any fault.
 
 ## Rounds with a result
 
@@ -114,23 +114,34 @@ These rounds checked the reports in [app/](app/), not code.
 | outside-r10 | Whole branch | d889648 | 0/0/2 | Both fixed. One is the same as `docs-b13a` F3, the other a text |
 | camp7-order | Comparison with the app | d889648 | 0/0/1 | Verdict clean, the nit fixed (a README line) |
 | camp7-cases-lights | Hidden cases, lights | d889648 | 0/0/0 | Clean |
-| camp7-cases-aqua | Hidden cases, aquariums | d889648 | 0/0/2 | 1 declined, 1 fixed (feeding after the clock was set back) |
+| camp7-cases-aqua | Hidden cases, aquariums | d889648 | 0/0/2 | 1 declined, 1 fixed in part (feeding after the clock was set back). `docs-b14` F1 showed the gap, and the commit after 968833a closed it |
 | camp7-cases-gyre | Hidden cases, Gyre pump | d889648 | 0/0/1 | Fixed (model sensor) |
 | camp7-bugs-life | Start, reload, stop, long run | d889648 | 0/0/1 | Fixed (a connection left open). Two remarks are now [follow-ups](README.md#7-not-checked-and-still-owed) |
-| camp7-bugs-cross | Faults across products | d889648 | 0/0/1 | Fixed, the same as `camp7-cases-aqua` N2 |
+| camp7-bugs-cross | Faults across products | d889648 | 0/0/1 | The same as `camp7-cases-aqua` N2. Its other half, the clock set forward, is a limit since `docs-b14` N1 |
 | pump-b13a | Gyre pump: newer and older values | d889648 | 0/0/1 | Verdict clean, the nit fixed (tests). The [disputed](#disputed) ruling upheld |
 | pump-b13b | Gyre pump: feeding timer, known run mode | d889648 | 0/2/3 | All fixed |
 | clock-b13 | Clock sync | d889648 | 0/0/1 | Fixed (a test) |
 | docs-b13a | Documentation against the code | d889648 | 0/5/6 | All fixed, one of them in the code, the others in the texts |
 | docs-b13b | App reports, private data | d889648 | 0/0/3 | 2 fixed (texts), 1 left to the owner |
+| outside-r11 | Whole branch | 968833a | 0/0/1 | Fixed (a help text) |
+| camp8-order | Comparison with the app | 968833a | 0/0/0 | Clean |
+| camp8-cases-lights | Hidden cases, lights | 968833a | 0/0/0 | Clean |
+| camp8-cases-aqua | Hidden cases, aquariums | 968833a | 0/0/0 | Clean |
+| camp8-cases-gyre | Hidden cases, Gyre pump | 968833a | 0/0/1 | Declined: the same on main, added to a [follow-up](README.md#7-not-checked-and-still-owed) |
+| camp8-bugs-life | Start, reload, stop, long run | 968833a | 0/0/2 | 1 fixed (a connection left open), 1 solved by a text |
+| camp8-bugs-cross | Faults across products | 968833a | 0/0/2 | 1 kept as a limit, 1 declined and noted as a [follow-up](README.md#7-not-checked-and-still-owed) |
+| pump-b14a | Gyre pump: end of a feeding, countdown | 968833a | 0/1/2 | All fixed |
+| pump-b14b | Gyre pump: known run mode, models, refresh | 968833a | 0/0/3 | 1 fixed, 1 kept as a limit, 1 fixed in part (tests) |
+| tg-b14 | Aquarium system: feeding and the clock | 968833a | 0/0/3 | All fixed. F1 is the same as `docs-b14` F1 |
+| docs-b14 | Documentation against the code | 968833a | 0/1/2 | All fixed, the should in the code and in the text |
 
-These are 91 rounds. The 86 rounds with a recorded severity have 62 blockers, 137 shoulds and 202 nits, 401 findings in all. For the other five the files give only 13 findings in three rounds, and no number for `core-b2` and `tg-b2`.
+These are 102 rounds. The 97 rounds with a recorded severity have 62 blockers, 139 shoulds and 218 nits, 419 findings in all. For the other five the files give only 13 findings in three rounds, and no number for `core-b2` and `tg-b2`.
 
 **Void attempts: at least 28, not in the tables.** 12 delegated tasks never started, among them the first tries of `outside-r7` and `pump-b10`, and `astra-r9`. 6 reviewers could not work because their tools were refused. 5 were stopped before they wrote a report (`pump-b4` and `rest-b4` twice each, `pump-b12` once). 4 stopped at the weekly limit of an account. 1 (`astra-r6`) was stopped before it began.
 
 ## Declined findings
 
-54 findings were declined in whole and 5 in part. Two of the 54 are the same finding (`camp3-cases` N1 and `pump-b7` N1).
+56 findings were declined in whole and 6 in part. Two of the 54 are the same finding (`camp3-cases` N1 and `pump-b7` N1).
 
 | Round | Finding | What it was | Why it was declined |
 |---|---|---|---|
@@ -193,8 +204,13 @@ These are 91 rounds. The 86 rounds with a recorded severity have 62 blockers, 13
 | pump-b12b | B4 | After some LAN writes a run mode or a feeding duration wrongly counts as told by the pump | No off or feeding is hidden, and a report is asked for every 60 s. The reviewer: "Not worth a change alone." |
 | pump-b12c | N3 | An off or a feeding that the cloud has only in its telemetry does not stop a write | After each power on the telemetry in the cloud is the older value. Letting it win would refuse writes for minutes |
 | camp7-cases-aqua | N1 | `nan` as a temperature alarm of the Aquarium system ends in a raw ValueError | Only a hand-written action call gets there. Nothing is sent, and an error is shown either way |
+| pump-b14b | N3, in part | Deliberate breaks that no test notices | Three tests were added. The fourth break is the limit of `pump-b14b` N2 |
+| camp8-bugs-cross | N2 | One broken LAN frame can leave the pump's LAN client out of step for good | The same on main, and no real pump is known to pause inside a frame. A change to the framing cannot be tried on a pump here. Noted as a follow-up |
+| camp8-cases-gyre | N1 | On the beta 2026.10.0b0 of Home Assistant, renaming the entity id of an ICV6 entity leaves it without a state until a reload | The same on main, in ICV6 code that this work did not change, and a reload repairs it. Added to the follow-up about `via_device` |
 
 Three more nits of the round on 2470ad6 were accepted as true but changed nothing, because an earlier ruling already covers them: `pump-b12c` N2 (power on can end a feeding that is not shown), `pump-b12e` N1 (power on waits for the cloud) and `pump-b12e` N2 (15 minutes without a login after a refused password). They are in the [known limits](README.md#5-known-limits).
+
+Two nits of the round on 968833a changed no code and are [known limits](README.md#5-known-limits). `pump-b14b` N2: a model choice that the cloud refused stays expected, so one wrong model report can change the model sensor until a reload. It is display only, and with local control on it was so before. `camp8-bugs-cross` N1: a clock set forward, or a sleep, to more than 10 minutes after the end of a Gyre feeding drops the timer. That is the ruled way to treat an end that was missed, *Resume pumps* works, and the app itself ends a feeding only while its countdown is on the screen.
 
 One nit of the round on d889648 changed nothing: `docs-b13b` N3 (the record has notes about the accounts of the reviewers; no account is named). The owner decides about it.
 

@@ -239,6 +239,8 @@ entity remains hidden when new reports arrive.
 **Feeding time remaining** decodes `Countdown_Feed` as three bytes: hours,
 minutes, seconds. It reports seconds with a readable `remaining_hms` attribute,
 and returns zero after leaving Feed mode so an old countdown is not displayed.
+In a feeding started from Home Assistant it stays unknown until the pump tells a
+countdown over the LAN (see *Good to know*).
 `Time_Feed` is minutes. Firmware is formatted as in Syna-G (`36` → `3.6`), and
 serial-number bytes are ASCII. Optional MAC and app-confirmed firmware fields
 populate device information; the firmware fallback is labeled as user-confirmed
@@ -367,11 +369,21 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
   that, press *Resume pumps*. Do the same if Home Assistant was restarted during
   a feeding while it could not reach the pump: it may not end that feeding. If it
   shows the pump as off, turn the pump on instead.
-- **Feeding while the LAN connection to the Gyre is lost.** If the pump told its
-  countdown over the LAN during this feeding, the planned end stays, and *Feeding
-  time remaining* shows unknown until the pump tells a countdown there again. If
-  it told none, the feeding ends 15 seconds after its set duration, or by the
-  countdown in the cloud once that changes.
+- **Feeding while the LAN connection to the Gyre is lost.** In a feeding started
+  from Home Assistant, *Feeding time remaining* shows only a countdown that the
+  pump tells over the LAN during it. Without one it shows unknown, because the
+  countdown in the cloud can be the one of an earlier feeding. The end: if the
+  pump told its countdown over the LAN during this feeding, the planned end
+  stays. If it told none, the feeding ends 15 seconds after its set duration, or
+  by the countdown in the cloud once that changes.
+- **Clock of Home Assistant set during a feeding, or its computer asleep.**
+  Aquarium system: set forward, or set back by more than the feeding has run,
+  the feeding ends up to a minute early, or at the next poll while the tank has
+  told no countdown. Set back by less, it ends that much later. Gyre: set back
+  in the last seconds of a feeding, it ends that much later. Set forward to more
+  than 10 minutes after the end of the feeding, or asleep until then, Home
+  Assistant does not end the feeding any more. To end a feeding yourself, press
+  *Resume pumps*, or set the run mode of the Aquarium system to *Normal*.
 - **Gyre without a LAN connection: turning on and resuming are both refused?**
   The pump told one thing over the LAN and the cloud still has an older state.
   It ends when the pump reports again, within a few minutes. To try it sooner,
@@ -395,6 +407,10 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
   is in Photo mode sends the app's own photo light, which replaces the values
   you set here. Change to Manual or Auto before you open the app.
 - **E8.** After a schedule change, set power saving again if you use it.
+- **Turning off a whole area while the demo or a preview of a light runs** can
+  end with the error "Stop it first" for that light, because its other switches
+  are refused then. The light still goes off, but a script stops at that step.
+  Stop the demo first, or turn off only the light's *Power*.
 - **L165.** The app has no off button for this light. *Power* uses the off mode
   from the light's own list of modes, which has not been checked on a real light.
   Opening the light in the app while it is off sets it to mode Manual.

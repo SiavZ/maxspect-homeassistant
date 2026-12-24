@@ -90,7 +90,7 @@
         },
         "data_description": {
           "clock_sync": "Schedules run on the clock of the device.",
-          "edition": "Printed on the lamp. It only changes names and colour modes in Home Assistant."
+          "edition": "Printed on the lamp. It changes names, colour modes and the species of Easy Setup in Home Assistant."
         }
       }
     },
