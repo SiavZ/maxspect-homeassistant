@@ -734,6 +734,22 @@ async def test_poll_request_is_sent_but_not_shown(hass, cloud) -> None:
     assert hass.states.get("time.maxspect_lamp_start").state == "08:30:00"
 
 
+@pytest.mark.parametrize("product", [replace(
+    PRODUCT, poll=lambda a: [{"_first": 1}, {"auto": b"\1", "_with": 1}, {"_after": 1}] if a["MODE"] == 1 else None,
+)])
+async def test_poll_can_remember_something_before_it_asks(hass, cloud, product) -> None:
+    """What stands before a request is kept also when the request fails, what stands with or after it is not."""
+    coordinator = await _setup(hass)
+    kept = lambda: coordinator._memory.keys() & {"_first", "_with", "_after"}  # noqa: E731
+    cloud.async_set_attrs.side_effect = GizwitsCloudError("busy")
+    await _poll(hass, coordinator, cloud, MODE="auto")
+    assert _sent(cloud) == [{"auto": "010000000000"}]
+    assert kept() == {"_first"}
+    cloud.async_set_attrs.side_effect = None
+    await _poll(hass, coordinator, cloud, MODE="auto")
+    assert kept() == {"_first", "_with", "_after"}
+
+
 @pytest.mark.parametrize("product", [replace(PRODUCT, entities=(
     Light(key="lamp", name="Lamp", read=lambda a: {"on": True}, write=lambda a, value: {"pump": value["on"]}),
 ))])

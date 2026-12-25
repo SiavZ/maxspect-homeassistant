@@ -699,16 +699,20 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         attrs = {name: value for name, value in (data.get("attr") or {}).items() if name not in SECRET_NAMES}
         return attrs, data.get("age")
 
-    async def _async_request(self, build: Callable[[Attrs], dict[str, Any] | None]) -> None:
-        """Send what `build` makes of the newest known values. It is neither held nor shown."""
+    async def _async_request(self, build: Callable[[Attrs], Changes | None]) -> None:
+        """Send what `build` makes of the newest known values. It is neither held nor shown.
+
+        Of a list, what comes before a call is kept also when that call fails.
+        """
         async with self._control_lock:
             if self._shutdown_requested:
                 return
             self._rebuild_attrs()
-            if changes := build(self.attrs):
-                if wire := encode(self.product, changes):
+            changes = build(self.attrs) or []
+            for call in changes if isinstance(changes, list) else [changes]:
+                if wire := encode(self.product, call):
                     await self._async_send(wire)
-                self._remember({name: value for name, value in changes.items() if name.startswith("_")})
+                self._remember({name: value for name, value in call.items() if name.startswith("_")})
 
     async def _async_sync_clock(self) -> None:
         if self.product.clock is None or not self.config_entry.options.get("clock_sync", True):

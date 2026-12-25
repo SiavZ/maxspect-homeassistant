@@ -138,7 +138,7 @@ class Product:
     # values that were sent a moment ago and not reported yet. attrs has "_polling_off" when it is never asked,
     # because the user turned polling off, and "_reported": the names in this very answer of the cloud.
     # Without "_online" nothing can be sent, but a value with "_" can be kept.
-    poll: Callable[[Attrs], dict[str, Any] | None] = lambda attrs: None
+    poll: Callable[[Attrs], Changes | None] = lambda attrs: None
     # Asked after each accepted write: (seconds, function that builds the later write, or None to skip).
     follow_up: Callable[
         [Attrs, dict[str, Any]], tuple[float, Callable[[Attrs], Changes | None]] | None

@@ -313,8 +313,11 @@ def test_feeding_ends(at) -> None:
     assert poll(feeding | {"_reported": ["Countdown_Feed"]}) == ask
     # At every poll, until the tank reports another mode
     for left in (None, ASK, bytes(4), bytes([0, 0, 1, 30]), before):
-        assert poll(feeding | {"Countdown_Feed": left}) == {"Mode_Run": 0}
+        assert poll(feeding | {"Countdown_Feed": left, "_feeding_seen": True}) == {"Mode_Run": 0}
+        # No poll had shown it: that is noted first, so that the next report of another mode drops the end
+        assert poll(feeding | {"Countdown_Feed": left}) == [{"_feeding_seen": True}, {"Mode_Run": 0}]
     # Somebody started a longer one on the phone in between
+    feeding["_feeding_seen"] = True
     for left in (bytes([0, 0, 1, 31]), bytes([0, 5, 59, 0])):
         phone = feeding | {"Countdown_Feed": left}
         asked = poll(phone)
@@ -386,10 +389,80 @@ def test_end_of_feeding_is_forgotten_after_it_passed(at) -> None:
     at(15 * 60 + 45)
     assert poll(feeding | {"Mode_Run": None}) is None
     for mode in (0, 1, 2):
-        assert poll(feeding | {"Mode_Run": mode}) == {"_feeding_until": 0}
+        # Its time is over, or the clock was set past it: a start that is still on the way must be ended all the same
+        assert poll(feeding | {"Mode_Run": mode}) == missed
+        assert poll(feeding | missed | {"Mode_Run": mode}) == {"_feeding_until": 0}
+        assert poll(feeding | {"Mode_Run": mode, "_feeding_seen": True}) == {"_feeding_until": 0}
         # Sent from here, but not reported yet
         assert "_feeding_until" not in (poll(feeding | {"Mode_Run": mode, "_held": ["Mode_Run"]}) or {})
     assert poll(NORMAL) is None
+
+
+class Tank:
+    """The real coordinator with a cloud and a tank of a few lines. Seconds count from the start of the test."""
+
+    def __init__(self, hass, cloud, freezer) -> None:
+        self.hass, self.cloud, self.freezer = hass, cloud, freezer
+        self.report = {"Mode_Run": 0, "Manual_Feed": FEED.hex(), "Countdown_Feed": "00000000"}
+        cloud.async_get_device_status.side_effect = lambda did: {"attr": dict(self.report)}
+        data = {key: value for key, value in GYRE_CONFIG_DATA.items() if key not in ("host", "port")}
+        self.entry = MockConfigEntry(
+            domain=DOMAIN, data=data | {CONF_CLOUD_PRODUCT_KEY: TG_KEY}, options={"clock_sync": False}, unique_id="tank"
+        )
+
+    async def select(self, option: str) -> None:
+        write = find("run_mode").write
+        await self.entry.runtime_data.async_write(lambda attrs: write(attrs, option))
+
+    async def poll(self, seconds: int = 30, left: int | None = None, **report) -> list:
+        """What Home Assistant sends at a poll that much later. `left`: the countdown that the cloud has by then."""
+        self.report |= report
+        if left is not None:
+            self.report["Countdown_Feed"] = bytes([0, left // 3600, left // 60 % 60, left % 60]).hex()
+        self.cloud.async_set_attrs.reset_mock()
+        self.freezer.tick(seconds)
+        await self.entry.runtime_data.async_refresh()
+        await self.hass.async_block_till_done()
+        names = {f"{{'Countdown_Feed': '{ASK.hex()}'}}": "ask", "{'Mode_Run': 0}": "end"}
+        return [names.get(str(args.args[0]), args.args[0]) for args in self.cloud.async_set_attrs.await_args_list]
+
+    @property
+    def end_is_stored(self) -> bool:
+        return bool(self.entry.runtime_data.attrs.get("_feeding_until"))
+
+
+@pytest.fixture
+async def tank(hass, mock_gizwits_cloud, freezer):
+    """A tank with a feeding of 15 minutes that was started from here just now."""
+    tank = Tank(hass, mock_gizwits_cloud, freezer)
+    with patch.dict("custom_components.maxspect.coordinator.PRODUCTS", {DEVICE_TYPE_AQUARIUM_SYS: PRODUCT}):
+        await setup_integration(hass, tank.entry)
+        await tank.select("Feeding")
+        yield tank
+        await hass.config_entries.async_unload(tank.entry.entry_id)
+
+
+async def test_start_that_shows_up_after_the_clock_passed_its_end_is_ended(tank) -> None:
+    """The clock was set forward by an hour, and the first report is still from before the start."""
+    assert await tank.poll(3600 + 25, Mode_Run=0) == [] and tank.end_is_stored
+    # The countdown is still the one from before the feeding, so it is cut short: better than never ended
+    assert await tank.poll(Mode_Run=3) == ["end"]
+    assert await tank.poll(Mode_Run=0) == [] and not tank.end_is_stored
+
+
+async def test_start_that_shows_up_after_two_other_reports_is_somebody_elses(tank) -> None:
+    """The limit "Slow cloud", also when the clock is past the end."""
+    assert await tank.poll(3600 + 25, Mode_Run=0) == [] and tank.end_is_stored
+    assert await tank.poll(Mode_Run=0) == [] and not tank.end_is_stored
+    for _ in range(3):
+        assert await tank.poll(Mode_Run=3) == ["ask"]
+
+
+async def test_feeding_first_seen_after_its_end_is_not_kept_longer(tank) -> None:
+    """One poll showed it, and that is enough: the next feeding is somebody else's, also right after the end."""
+    assert await tank.poll(20 * 60, Mode_Run=3) == ["end"]
+    assert await tank.poll(Mode_Run=0) == [] and not tank.end_is_stored
+    assert await tank.poll(left=0, Mode_Run=3) == ["ask"]
 
 
 @pytest.mark.parametrize("early", [True, False])

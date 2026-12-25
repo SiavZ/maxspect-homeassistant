@@ -121,7 +121,7 @@ def _feeding_is_over(attrs: Attrs) -> bool:
     return 0 < until <= now - 45 or bool(back)
 
 
-def _poll(attrs: Attrs) -> dict[str, Any] | None:
+def _poll(attrs: Attrs) -> Changes | None:
     mode = attrs.get("Mode_Run")
     # Only the tank's own report counts: a mode sent from here may never have arrived.
     told = mode is not None and "Mode_Run" in attrs["_reported"] and "Mode_Run" not in attrs["_held"]
@@ -133,17 +133,21 @@ def _poll(attrs: Attrs) -> dict[str, Any] | None:
         over, seen = _feeding_is_over(attrs), attrs.get("_feeding_seen")
         if mode != _FEEDING:
             # Not at the first report: a start whose answer got lost can still show up. After the second one it
-            # was refused, and a feeding seen later is somebody else's.
-            gone = over or seen or attrs.get("_feeding_missed")
+            # was refused, and a feeding seen later is somebody else's. The clock does not count here: it can have
+            # been set, and nobody else ends a feeding that shows up after that.
+            gone = seen or attrs.get("_feeding_missed")
             return {"_feeding_until": 0} if gone else {"_feeding_missed": True}
         if mode == _FEEDING and over:
             # The app, not the tank, ends a feeding. Much time left: somebody started a new one on the phone,
             # unless the tank did not answer and this is still the value from before.
             left = _seconds("Countdown_Feed", _FEEDING)(attrs)
             if left is None or left <= 90 or _countdown(attrs) == attrs.get("_countdown_before"):
-                return {"Mode_Run": _NORMAL}
-            # Over stays over: a clock that was set back catches up with the stored end again.
-            return {"Countdown_Feed": _ASK_TIME, "_countdown_before": _countdown(attrs), "_feeding_until": 1}
+                call = {"Mode_Run": _NORMAL}
+            else:
+                # Over stays over: a clock that was set back catches up with the stored end again.
+                call = {"Countdown_Feed": _ASK_TIME, "_countdown_before": _countdown(attrs), "_feeding_until": 1}
+            # First seen now: noted before anything is sent, so that the next report of another mode drops the end.
+            return call if seen else [{"_feeding_seen": True}, call]
         if mode == _FEEDING and not seen:
             return {"Countdown_Feed": _ASK_TIME, "_feeding_seen": True}
     return {
