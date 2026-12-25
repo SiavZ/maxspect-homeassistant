@@ -389,12 +389,12 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
   - Aquarium system: set back by less than the feeding has run, the feeding ends
     that much later. Set back by more, the tank's own countdown decides from the
     next poll on. Set forward, it decides from the poll at which the clock
-    passes the planned end. The feeding then ends up to a minute early, or at
-    the first poll at which the tank has not answered with a new countdown,
-    which can be much earlier. The pumps then start. Set forward past the end in
-    the first half minute of a feeding, before the tank showed it, Home
-    Assistant may not end that feeding at all. A sleep only delays the end: it
-    comes with the first or second poll after the computer wakes.
+    passes the planned end. The feeding then ends up to a minute and a half
+    early, or at the first poll at which the tank has not answered with a new
+    countdown, which can be much earlier. The pumps then start. Set forward
+    past the end in the first half minute of a feeding, before the tank showed
+    it, Home Assistant may not end that feeding at all. A sleep only delays the
+    end: it comes with the first or second poll after the computer wakes.
   - Gyre: the countdown that the pump tells over the LAN keeps correcting the
     planned end while it has time left. In between, and without the LAN, Home
     Assistant goes by its own clock. A clock set back, or a sleep, can end the

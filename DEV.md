@@ -280,6 +280,10 @@ can still be on the way. From the first poll that finds a feeding over while the
 countdown decides, and the stored end is set to 1: over stays over, also when the clock catches up with the old end.
 A clock set back by less than the feeding has run is not noticed, and the feeding then ends that much later. A
 feeding stored by an older version has no length; 6 hours, the longest feeding, is used for it.
+Once the tank's countdown decides, the feeding is ended at the first poll at which the last told countdown is 90 s
+or less. That value is as old as the tank's answer to the poll before, so with polls every 30 s the feeding ends
+about half a minute to a minute early when the tank answers within a few seconds, and up to 90 s early when its
+answer takes long or when one more read comes between two polls.
 Two things to know before changing `_poll`. Once the tank's countdown decides, a request that the tank leaves
 unanswered ends the feeding at that poll ("still the value from before"), however much time is left. And while the
 tank does not show the feeding, `gone` also takes `over`: a clock set past the end before the first report drops the
