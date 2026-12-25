@@ -10,7 +10,7 @@ The record of the work is in [README.md](README.md). This file lists the reviews
 - **B/S/N** is the number of blockers, shoulds and nits. "Not recorded" means that no file states it.
 - The orchestrator checked the findings in the code and decided on each: accepted, declined, or kept as a limit.
 
-**Who reviewed.** The research rounds, `outside-r7` to `r10`, `pump-b10`, `pump-b11` and all rounds on 2470ad6, d889648, 968833a, 2321688, f69f171, 0e0e595 and 8eb93b5 were done by reviewers with Opus 5.6. The `astra` rounds were done by Astra (gpt-6.3-astra), `astra-r10` with medium reasoning effort as the owner ordered. For the other rounds the model is not recorded. The rounds from `c20-b1` to `gyre-b3` were done by fresh Claude reviewers.
+**Who reviewed.** The research rounds, `outside-r7` to `r10`, `pump-b10`, `pump-b11` and all rounds on 2470ad6, d889648, 968833a, 2321688, f69f171, 0e0e595 and 8eb93b5, and `texts-b19`, were done by reviewers with Opus 5.6. The `astra` rounds were done by Astra (gpt-6.3-astra), `astra-r10` and `astra-r11` with medium reasoning effort as the owner ordered. For the other rounds the model is not recorded. The rounds from `c20-b1` to `gyre-b3` were done by fresh Claude reviewers.
 
 **Names.** gyre and pump = Gyre pump, l165 = L165, mj2 = L260/L265/L290, e8 = E8, lights = all three lights, tg = Aquarium system (in `tg-b14` and `tg-b15`: its feeding and the clock), c20 = Aquarium 20, cloud = cloud client and setup, core = the shared layer, rest = everything but the pump, outside = the whole branch, clock = clock sync, docs = documentation, limits and texts = the written limits and the corrected texts, run against the code. A `camp` round is one of several reviews that run at the same time on one commit: `cases` runs a fixed list of hidden cases, `order` compares with the app, `bugs` looks for any fault.
 
@@ -150,14 +150,16 @@ These rounds checked the reports in [app/](app/), not code.
 | texts-b17 | The corrected texts, read and run in the same way | 0e0e595 | 0/2/6 | All fixed in the texts |
 | texts-b18 | The corrections of texts-b17, read and run | 8eb93b5 | 0/0/2 | Both fixed in the texts |
 | astra-r10 | Whole branch | 563b69b | 0/1/0 | Accepted in part: the texts are corrected, the rule stays |
+| astra-r11 | The answer to astra-r10, read and run | e962a25 | 0/0/1 | Declined in part: its case is in the record now |
+| texts-b19 | The answer to astra-r10, read and run | e962a25 | 0/1/2 | All fixed in the texts |
 
-These are 118 rounds. The 113 rounds with a recorded severity have 62 blockers, 148 shoulds and 248 nits, 458 findings in all. For the other five the files give only 13 findings in three rounds, and no number for `core-b2` and `tg-b2`.
+These are 120 rounds. The 115 rounds with a recorded severity have 62 blockers, 149 shoulds and 251 nits, 462 findings in all. For the other five the files give only 13 findings in three rounds, and no number for `core-b2` and `tg-b2`.
 
-**Void attempts: at least 30, not in the tables.** 14 delegated tasks never started, among them the first tries of `outside-r7` and `pump-b10`, `astra-r9`, and the first two starts of `astra-r10`. 6 reviewers could not work because their tools were refused. 5 were stopped before they wrote a report (`pump-b4` and `rest-b4` twice each, `pump-b12` once). 4 stopped at the weekly limit of an account. 1 (`astra-r6`) was stopped before it began.
+**Void attempts: at least 31, not in the tables.** 15 delegated tasks never started, among them the first tries of `outside-r7` and `pump-b10`, `astra-r9`, the first two starts of `astra-r10`, and a second reviewer for e962a25. 6 reviewers could not work because their tools were refused. 5 were stopped before they wrote a report (`pump-b4` and `rest-b4` twice each, `pump-b12` once). 4 stopped at the weekly limit of an account. 1 (`astra-r6`) was stopped before it began.
 
 ## Declined findings
 
-57 findings were declined in whole and 8 in part. Two of the 57 are the same finding (`camp3-cases` N1 and `pump-b7` N1).
+57 findings were declined in whole and 9 in part. Two of the 57 are the same finding (`camp3-cases` N1 and `pump-b7` N1).
 
 | Round | Finding | What it was | Why it was declined |
 |---|---|---|---|
@@ -225,11 +227,12 @@ These are 118 rounds. The 113 rounds with a recorded severity have 62 blockers, 
 | camp8-cases-gyre | N1 | On the beta 2026.10.0b0 of Home Assistant, renaming the entity id of an ICV6 entity leaves it without a state until a reload | The same on main, in ICV6 code that this work did not change, and a reload repairs it. Added to the follow-up about `via_device` |
 | pump-b15a | N3, in part | Deliberate breaks that no test notices | Two tests were added, for the two breaks with a wrong result. The other three change nothing that a user sees, or only what `pump-b15a` N2 describes |
 | astra-r10 | S01, in part | Aquarium system: once the tank's countdown decides, the feeding must not end before that countdown is over | The margin of 90 s was ruled in `tg-b1` and upheld for `camp6-cases-aqua` N1: pumps that start early are the safe side. Nobody has seen what a real tank tells in its last minute. The number in the texts was corrected, and a smaller margin is in the [record](README.md#7-not-checked-and-still-owed) |
+| astra-r11 | N01, in part | Aquarium system: with a margin of 60 s the end would not come one poll later when the tank leaves a request unanswered | A run showed that it does: the code ends the feeding at that poll, the smaller margin at the next. The case was added to the [record](README.md#7-not-checked-and-still-owed) |
 | pump-b15b | N1 | No test notices a close that gives up waiting for a running write after one second | The break is new code, not an undo of the fix. A test for it would have to wait real seconds, and for any wait there is a longer give-up that passes |
 
 Three more nits of the round on 2470ad6 were accepted as true but changed nothing, because an earlier ruling already covers them: `pump-b12c` N2 (power on can end a feeding that is not shown), `pump-b12e` N1 (power on waits for the cloud) and `pump-b12e` N2 (15 minutes without a login after a refused password). They are in the [known limits](README.md#5-known-limits).
 
-The Astra round on 563b69b changed no code. Its one should (`astra-r10` S01) was a limit of the Aquarium system that the texts named too small: once the tank's countdown decides, a feeding can end up to 90 s early, not 35 to 60 s. A run in a copy confirmed it, and the texts were corrected. The row `camp6-cases-aqua` N1 above keeps the reviewer's own number.
+The Astra round on 563b69b changed no code. Its one should (`astra-r10` S01) was a limit of the Aquarium system that the texts named too small: once the tank's countdown decides, a feeding can end up to 90 s early while the tank answers each request, not 35 to 60 s. A run in a copy confirmed it, and the texts were corrected. The two readings of that correction (e962a25) changed no code either. Their one should (`texts-b19` F1): the corrected limit had left out that a poll without a new countdown from the tank ends the feeding too, however much time is left. The texts say so now. The row `camp6-cases-aqua` N1 above keeps the reviewer's own number.
 
 The round on 2321688 changed no code. Its two shoulds, `docs-b15` F1 and `pump-b15a` F1, were limits that the texts did not name or named too small. The texts were corrected, and the changes to the code that would make these limits smaller are listed in the [record](README.md#7-not-checked-and-still-owed). Two of its nits are [known limits](README.md#5-known-limits) now. `tg-b15` N1: after a clock set forward past the end in the first seconds of a feeding of the Aquarium system, a start that shows up late is not ended from here. `outside-r12` N1: after three quick mode changes of the pump through the cloud, the mode before the last can show for some seconds. A third, `pump-b15a` N2, is a note in DEV.md: during a feeding started here in which the pump told a countdown, a refresh does not take the feeding duration from the cloud, so a pump that leaves it out of its own report shows none until the feeding is over.
 

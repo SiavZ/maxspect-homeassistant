@@ -87,15 +87,15 @@ The code for the ICV6 controller was not touched.
 
 | What | Count |
 |---|---|
-| Rounds with a result | 118 |
-| Attempts without a result | At least 30 |
-| Blockers / shoulds / nits | 62 / 148 / 248 |
-| Findings declined | 57 in whole, 8 in part |
-| Findings fixed | About 390. No file counts them: this is a subtraction, and it includes findings solved by a text or kept as a limit |
+| Rounds with a result | 120 |
+| Attempts without a result | At least 31 |
+| Blockers / shoulds / nits | 62 / 149 / 251 |
+| Findings declined | 57 in whole, 9 in part |
+| Findings fixed | About 395. No file counts them: this is a subtraction, and it includes findings solved by a text or kept as a limit |
 
 The severity count leaves out five early rounds whose severity was not recorded. [reviews.md](reviews.md) has the list and says what the words mean.
 
-13 of the 118 rounds checked the reports about the app, before any code was written. 6 were done by Astra (gpt-6.3-astra). The hidden cases of the `camp` rounds are kept outside the project, so that later reviewers can use them again.
+13 of the 120 rounds checked the reports about the app, before any code was written. 7 were done by Astra (gpt-6.3-astra). The hidden cases of the `camp` rounds are kept outside the project, so that later reviewers can use them again.
 
 **Tests**
 
@@ -110,7 +110,8 @@ The severity count leaves out five early rounds whose severity was not recorded.
 | 0e0e595, with the corrected texts of the reading of f69f171 | 1987 passed |
 | 8eb93b5, with the corrections of the reading of 0e0e595 | 1987 passed |
 | 563b69b, with two nits and the result of the reading of 8eb93b5 | 1987 passed |
-| The commit after 563b69b, with the texts of the Astra round on 563b69b | 1987 passed |
+| e962a25, with the texts of the Astra round on 563b69b | 1987 passed |
+| The commit after e962a25, with the corrections of its two readings | 1987 passed |
 
 The suite runs on Python 3.12 with Home Assistant 2024.12.5 and on Python 3.14 with Home Assistant 2026.10.0b0.
 
@@ -196,10 +197,19 @@ The suite runs on Python 3.12 with Home Assistant 2024.12.5 and on Python 3.14 w
 - Result: 0 blockers, 1 should, 0 nits.
 - What it found right: the fixes of its fifth round; the rule for the age of the cloud's copy of the pump; the feeding timer of the pump, where it found no case without a clock change in which a feeding ends early, is never ended, or a feeding of the phone is ended; and the feeding and water change of the Aquarium system, but for its one finding. It found no other dangerous write, lost setting, leak, lockout or untrue text.
 - The should (`astra-r10` S01): once the tank's countdown decides, a feeding of the Aquarium system can end with 89 s left. The texts said 35 to 60 s.
-- Ruling: true for the number. A run in a copy showed 36 to 88 s for a tank that answers after 5 to 28 s, and up to 89 s when Home Assistant reads once more between two polls. The reading of f69f171 had measured 59 to 80 s for an answer after 20 s and did not count it as more than the text said. The texts now say "up to 90 s" in [section 5](#5-known-limits), in the project README and in DEV.md.
+- Ruling: true for the number. A run in a copy showed 36 to 88 s for a tank that answers after 5 to 28 s, and up to 89 s when Home Assistant reads once more after each answer. The reading of f69f171 had measured 59 to 80 s for an answer after 20 s and did not count it as more than the text said. The texts now say "up to 90 s" in [section 5](#5-known-limits), in the project README and in DEV.md.
 - Not accepted: that the feeding must not end before the tank's countdown is over. The margin of 90 s was ruled in `tg-b1` and upheld for `camp6-cases-aqua` N1: pumps that start early are the safe side, and nobody has seen what a real tank tells in its last minute. A smaller margin is in the list of changes in [section 7](#7-not-checked-and-still-owed).
 - What Astra did not check: a real device or cloud, every combination of screens of the app, every order of clock changes and sleeps, and the changes of section 7.
-- The correction is the commit after 563b69b. It changes texts only.
+- The correction is commit e962a25. It changes texts only.
+
+**The two readings of commit e962a25**
+
+- Astra 6.3 with medium reasoning effort, in its seventh round (`astra-r11`), and one reviewer with Opus 5.6 (`texts-b19`), who ran the real coordinator with a model cloud and a model tank.
+- Astra: 0 blockers, 0 shoulds, 1 nit. It did not renew its should: for it the corrected text is enough for an owner. Its nit (`astra-r11` N01): with the smaller margin of [section 7](#7-not-checked-and-still-owed), the end would not come one poll later when the tank leaves a request unanswered. A run showed that it does: the code ends the feeding at that poll, the smaller margin at the next. The case is in section 7 now.
+- The reviewer: 0 blockers, 1 should, 2 nits. What held: the measured ranges of [section 5](#5-known-limits), that no answered poll left more than 90 s, the fifth change of section 7 with its two tests, the numbers and the links. It asked for no change to the code. Its runs speak for the margin of 90 s: after one failed poll it still ended every feeding before the tank's countdown was over, and 60 s did not.
+- The should (`texts-b19` F1): the new point "When the tank's countdown decides" said "at most 90 s are left", and the limit about a longer feeding started on the phone said "up to 90 s early". Both left out the second rule of `_poll`: a poll at which the tank has not answered with a new countdown ends the feeding too, however much time is left. In a run of the reviewer, a feeding of 6 hours started on the phone ended with 5 h 34 min left after one lost answer. One more read before the tank has answered does the same. The two limits about the clock already said so.
+- The two nits (`texts-b19` F2, F3): DEV.md and two sentences of this record repeated the bound without that exception.
+- All three are corrected in the commit after e962a25. It changes texts only.
 
 ## 5. Known limits
 
@@ -253,8 +263,8 @@ Each line says what you see, then the way out.
 - **A feeding shorter than one 30 s poll** is never seen. The old end time stays until it has passed.
 - **Polling switched off.** Starting a feeding is refused. Switch on "Enable polling for updates".
 - **Slow cloud.** If the cloud still shows the tank's old run mode for about 50 s or more after the start (two polls in a row; from 30 s if the start showed an error), the stored end is dropped, and a start that shows up later is taken for somebody else's feeding. Home Assistant does not end it. Set the run mode to *Normal*.
-- **When the tank's countdown decides** (the next three limits), Home Assistant ends the feeding at the first poll at which the last countdown that the tank told is 90 s or less. So at most 90 s are left. Measured: 36 to 65 s for a tank that answers each request after 5 s, 59 to 88 s for one that answers after 28 s, and up to 89 s if Home Assistant reads once more between two polls.
-- **A longer feeding started on the phone** during a feeding from here ends up to 90 s early. The pumps then start early. To avoid it, start feedings from one place only.
+- **When the tank's countdown decides** (the next three limits), Home Assistant ends the feeding at the first poll at which the last countdown that the tank told is 90 s or less, or at which the tank has not answered with a new countdown. In the first case at most 90 s are left. Measured: 36 to 65 s for a tank that answers each request after 5 s, 59 to 88 s for one that answers after 28 s, and up to 89 s if Home Assistant reads once more after each answer. In the second case any time can be left, hours in a long feeding. One lost answer is enough, or one more read before the tank has answered: the action `homeassistant.update_entity`, or a reload of the integration. Measured by the reviewer of e962a25: a feeding of 6 hours started on the phone ended with 5 h 34 min left after one lost answer.
+- **A longer feeding started on the phone** during a feeding from here ends up to 90 s early, or at the first poll at which the tank has not answered with a new countdown, which can be hours early. The pumps then start. To avoid it, start feedings from one place only.
 - **Clock of Home Assistant set back during a feeding.** Set back by less than the feeding has run so far, the feeding ends that much later. Set back by more, the tank's own countdown decides from the next poll on: the feeding ends up to 90 s early, or at the first poll at which the tank has not answered with a new countdown, which can be hours early for a long feeding. The pumps then start. To end a feeding yourself, set the run mode to *Normal*.
 - **Clock of Home Assistant set forward during a feeding.** The tank's own countdown decides from the poll at which the clock passes the planned end: the feeding ends up to 90 s early, or at the first poll from then on at which the tank has not answered with a new countdown. That is at most as much too early as the clock was set forward. The pumps then start. Start the feeding again.
 - **Clock set forward past the end before the tank showed the feeding.** That is the first half minute, or longer with a slow cloud. The stored end is dropped at the first report, and Home Assistant does not end that feeding. Set the run mode to *Normal*.
@@ -309,12 +319,12 @@ Each line says what you see, then the way out.
 
 **Changes to the code that would make a limit smaller**
 
-They were not made after the round on 2321688, so that the code stays the one that was reviewed. Each needs its own design and review. The reviewer of 0e0e595 made each of the first four alone in a copy, in its shortest form, and ran the seven test files around it. The orchestrator did the same for the margin of the Aquarium system, with the whole suite. What is called measured below comes from those runs. Another form of a change can behave differently.
+They were not made after the round on 2321688, so that the code stays the one that was reviewed. Each needs its own design and review. The reviewer of 0e0e595 made each of the first four alone in a copy, in its shortest form, and ran the seven test files around it. The orchestrator did the same for the margin of the Aquarium system, with the whole suite, and the reviewer of e962a25 made that change once more. What is called measured below comes from those runs. Another form of a change can behave differently.
 
 - Aquarium system (`tg-b15` N1): in `_poll` of [`devices/tg.py`](../../custom_components/maxspect/devices/tg.py), take `over` out of `gone`. Measured: a feeding that shows up late after the clock was set past its end is then ended at the first or second poll that shows it, unless two polls showed the old run mode before that (the limit "Slow cloud"): then it is still never ended. So it is mostly cut short in place of never ended. One assertion in `test_end_of_feeding_is_forgotten_after_it_passed` changes. The price: the stored end of a feeding that was never seen is kept for one more poll.
 - Timer of the pump, by the time of day (`docs-b15` F1): let `_plan_follow_up` in [`coordinator.py`](../../custom_components/maxspect/coordinator.py) look at the time of day again every minute, in place of one long wait. Measured: a sleep of 300 or 800 s in the middle of a feeding then no longer delays or loses the end. A sleep to more than 10 minutes after the end still loses it, and a clock set back still delays the end by the step. The price: the timer then goes by the time of day alone, so a clock set forward ends the feeding that much early, or not at all if it passes the end by more than 10 minutes, unless a countdown corrects the end first. `test_feeding_ends_after_the_clock_was_set_back` failed with the reviewer's form of the change. The L165 uses this function too, for the end of its moonlight preview, so that has to be checked as well.
 - Timer of the pump, early end (`limits-b16` F1): in `_rebuild_attrs` of [`coordinator.py`](../../custom_components/maxspect/coordinator.py), plan the timer again only when `remember` changed `_feeding_until`. Measured: a clock set forward by 300 s two seconds after the start then no longer ends the feeding early, and no test of the seven files changes. The price: a step of 900 s at that moment goes from an early end to no end at all, and a sleep before the first countdown delays the end. It does not help after a restart or a reload, and not after a changed feeding duration. This change and the one before pull in two directions: one clock is safe against a sleep, the other against a step.
-- Aquarium system, the margin when the countdown decides (`astra-r10` S01): in `_poll`, end the feeding when the last told countdown is 60 s or less, in place of 90 s. Measured in a copy, with polls every 30 s and a tank that answers after 5 to 28 s: the feeding then ends 6 to 58 s early, in place of 36 to 88 s. Two tests change, both in `tests/test_device_tg.py`: `test_feeding_ends` and `test_feeding_ends_after_the_clock_was_set_back`. The other 1985 pass. The price: the end comes one poll later, so one poll less is left before the tank's countdown is over. Not measured: a poll that fails, and what a real tank tells in its last minute and at zero.
+- Aquarium system, the margin when the countdown decides (`astra-r10` S01): in `_poll`, end the feeding when the last told countdown is 60 s or less, in place of 90 s. Measured in a copy, with polls every 30 s and a tank that answers after 5 to 28 s: the feeding then ends 6 to 58 s early, in place of 36 to 88 s. Two tests change, both in `tests/test_device_tg.py`: `test_feeding_ends` and `test_feeding_ends_after_the_clock_was_set_back`. The other 1985 pass. The price: the end comes one poll later, so one poll less is left before the tank's countdown is over. That shows when a poll fails. The reviewer of e962a25 measured it with a model tank that answers after 1 to 28 s. After one failed poll the code as it is still ended every feeding before the tank's countdown was over, with 2 to 86 s left. The smaller margin ended some of them after it, by up to 28 s. After two failed polls in a row both pass the end of the countdown: by up to 22 s with the code as it is and by up to 52 s with the smaller margin, for a tank that answers after 5 s. A request that the tank leaves unanswered ends the feeding at the next poll with either margin (`astra-r11` N01). Not measured: what a real tank tells in its last minute and at zero.
 - Sensor of the pump (`pump-b15a` F1): let `countdown_is_of_this_feeding` also ask `lan_status_available`. *Feeding time remaining* then shows no countdown from the cloud while the LAN is away. With the LAN up it still can, after a refresh or a new connection, until the pump tells its own. The price: it is unknown in every feeding without the LAN, also when the cloud's countdown is right, and the last assertion of `test_old_countdown_in_the_cloud_does_not_end_a_feeding_early` changes.
 
 **Follow-ups outside this work, the same on main**
@@ -332,6 +342,7 @@ They were not made after the round on 2321688, so that the code stays the one th
 - **Another account than ordered.** The last reviewers ran on another account than the one the owner had named that morning, because delegated tasks did not start.
 - **Two Astra rounds did not happen.** `astra-r6` was stopped because the owner wanted only Opus 5.6 for a time. `astra-r9` never started.
 - **The last Astra round started nine hours late.** The owner ordered it in the evening. The tool took the task and never ran it, and nothing looked at it again until the owner asked the next morning. A second start hung in the same way. The round then ran as a thread of its own, with a wait that reports a silent stop.
+- **One reading not run as the owner ordered.** During the readings of e962a25 the owner ordered that reviewers be started as delegated tasks, with Opus 5.6 and the reasoning effort xhigh. The delegated task did not start in ten minutes and was stopped. The reading that counts, `texts-b19`, was already running then. It was started the usual way, with Opus and high reasoning effort.
 - **Refused by the safety check.** The automatic check refused some edits and test runs. They were not forced through. The owner approved them, and they were done later.
 - **Untrue texts found outside the approved files.** They were in `DEV.md` and in two files under `.github`. They were left alone at first, and corrected after the owner asked to document everything.
 - **Helper files in the temporary folder.** Four reviewers wrote one there and deleted it at once. The last one did not look first whether a file of that name was already there.

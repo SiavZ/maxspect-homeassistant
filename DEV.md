@@ -283,13 +283,14 @@ feeding stored by an older version has no length; 6 hours, the longest feeding, 
 Once the tank's countdown decides, the feeding is ended at the first poll at which the last told countdown is 90 s
 or less. That value is as old as the tank's answer to the poll before, so with polls every 30 s the feeding ends
 about half a minute to a minute early when the tank answers within a few seconds, and up to 90 s early when its
-answer takes long or when one more read comes between two polls.
+answer takes long or when one more read comes after that answer and before the next poll.
 Two things to know before changing `_poll`. Once the tank's countdown decides, a request that the tank leaves
-unanswered ends the feeding at that poll ("still the value from before"), however much time is left. And while the
-tank does not show the feeding, `gone` also takes `over`: a clock set past the end before the first report drops the
-stored end at that report, and a start that shows up after it is never ended from here. Taking `over` out of `gone`
-would end such a feeding at the first or second poll that shows it, if no two polls showed the old mode before: cut
-short in place of never ended.
+unanswered ends the feeding at that poll ("still the value from before"), however much time is left. One more read
+before the tank has answered (`homeassistant.update_entity`, a reload) is such a poll too. And while the tank does not
+show the feeding, `gone` also takes `over`: a clock set past the end before the first report drops the stored end at
+that report, and a start that shows up after it is never ended from here. Taking `over` out of `gone` would end such a
+feeding at the first or second poll that shows it, if no two polls showed the old mode before: cut short in place of
+never ended.
 `test_end_of_feeding_is_forgotten_after_it_passed` has the one assertion that then changes.
 
 ---
