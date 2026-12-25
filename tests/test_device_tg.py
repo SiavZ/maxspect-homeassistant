@@ -307,13 +307,17 @@ def test_feeding_ends(at) -> None:
     ask = {"Countdown_Feed": ASK}
     # 45 seconds later than the tank: a longer feeding just started on the phone has then been reported.
     at(15 * 60 + 44)
-    assert poll(feeding) == poll(feeding | {"Countdown_Feed": bytes(4)}) == ask | {"_feeding_seen": True}
-    assert poll(feeding | {"_feeding_seen": True, "Countdown_Feed": bytes([0, 0, 1, 0])}) == ask
+    assert poll(feeding) == ask | {"_feeding_seen": True}
+    # 90 seconds or less left are noted already now: if the tank says nothing more, the end needs no second silence.
+    noted = {"_feeding_seen": True, "_feeding_last_ask": True, "_countdown_before": "00000000"}
+    assert poll(feeding | {"Countdown_Feed": bytes(4)}) == [noted, ask]
+    assert poll(feeding | noted | {"Countdown_Feed": bytes(4)}) == ask
+    assert poll(feeding | {"_feeding_seen": True, "Countdown_Feed": bytes([0, 0, 1, 31])}) == ask
     at(15 * 60 + 45)
     # An answer without the mode says nothing: somebody can have ended the feeding or turned the tank off.
     assert poll(feeding | {"_reported": ["Countdown_Feed"]}) == ask
     # At every poll, until the tank reports another mode
-    for left in (bytes(4), bytes([0, 0, 1, 30])):
+    for left in (bytes(4), bytes([0, 0, 1, 0])):
         assert poll(feeding | {"Countdown_Feed": left, "_feeding_seen": True}) == {"Mode_Run": 0}
         # No poll had shown it: that is noted first, so that the next report of another mode drops the end
         assert poll(feeding | {"Countdown_Feed": left}) == [{"_feeding_seen": True}, {"Mode_Run": 0}]
@@ -326,6 +330,13 @@ def test_feeding_ends(at) -> None:
         assert poll(feeding | {"Countdown_Feed": left}) == [{"_feeding_seen": True} | noted, ask]
     # Somebody started a longer one on the phone in between
     feeding["_feeding_seen"] = True
+    # 61 to 90 seconds left: one more poll fits in, but no second one. So the next silence ends the feeding.
+    for left in (bytes([0, 0, 1, 1]), bytes([0, 0, 1, 30])):
+        noted, sent = poll(feeding | {"Countdown_Feed": left})
+        assert (noted, sent) == (
+            {"_countdown_before": left.hex(), "_feeding_until": 1, "_feeding_last_ask": True}, ask
+        )
+        assert poll(feeding | noted | {"Countdown_Feed": left}) == {"Mode_Run": 0}
     for left in (bytes([0, 0, 1, 31]), bytes([0, 5, 59, 0])):
         phone = feeding | {"Countdown_Feed": left}
         asked = poll(phone)
@@ -352,7 +363,7 @@ def test_feeding_ends_after_the_clock_was_set_back(at) -> None:
     at(45 - 3 * 3600)
     noted = poll(feeding | {"Countdown_Feed": bytes([0, 0, 9, 15])})
     assert noted == ask | {"_countdown_before": "0000090f", "_feeding_until": 1}
-    assert poll(feeding | {"Countdown_Feed": bytes([0, 0, 1, 30])}) == {"Mode_Run": 0}
+    assert poll(feeding | {"Countdown_Feed": bytes([0, 0, 1, 0])}) == {"Mode_Run": 0}
     assert poll(feeding | {"Countdown_Feed": None}) == [{"_feeding_last_ask": True, "_feeding_until": 1}, ask]
     assert poll(feeding | {"Countdown_Feed": None, "_feeding_last_ask": True}) == {"Mode_Run": 0}
     # Before the tank showed the feeding it has no countdown of it, and the start can still be on its way
@@ -367,14 +378,16 @@ def test_feeding_ends_after_the_clock_was_set_back(at) -> None:
     }
     # The clock catches up with the stored end: the countdown still decides
     at(300)
-    assert poll(feeding | {"Countdown_Feed": bytes([0, 0, 1, 30])}) == ask
-    assert poll(feeding | noted | {"Countdown_Feed": bytes([0, 0, 1, 30])}) == {"Mode_Run": 0}
+    assert poll(feeding | {"Countdown_Feed": bytes([0, 0, 1, 0])}) == [
+        {"_countdown_before": "00000100", "_feeding_last_ask": True}, ask
+    ]
+    assert poll(feeding | noted | {"Countdown_Feed": bytes([0, 0, 1, 0])}) == {"Mode_Run": 0}
     # A feeding stored by an older version has no duration: the longest one that a tank can have counts
     old = {name: value for name, value in feeding.items() if name != "_feeding_seconds"}
     at(45 - 5 * 3600)
-    assert poll(old | {"Countdown_Feed": bytes([0, 0, 1, 30])}) == ask
+    assert {"Mode_Run": 0} not in poll(old | {"Countdown_Feed": bytes([0, 0, 1, 0])})
     at(45 - 7 * 3600)
-    assert poll(old | {"Countdown_Feed": bytes([0, 0, 1, 30])}) == {"Mode_Run": 0}
+    assert poll(old | {"Countdown_Feed": bytes([0, 0, 1, 0])}) == {"Mode_Run": 0}
 
 
 def test_feeding_started_on_the_phone_is_left_alone(at) -> None:
@@ -506,6 +519,41 @@ async def test_reload_before_the_answer_does_not_end_a_longer_feeding(hass, tank
         await hass.config_entries.async_reload(tank.entry.entry_id)
     assert await tank.poll(left=20900) == ["ask"]
     assert tank.end_is_stored
+
+
+async def test_countdown_ends_a_longer_feeding_in_its_last_minute(tank) -> None:
+    """A tank that answers at once and polls every 30 seconds: the end comes with 60 seconds or less left."""
+    await _longer_from_the_phone(tank)
+    for left in (121, 91, 61):
+        assert await tank.poll(left=left) == ["ask"]
+    assert await tank.poll(left=31) == ["end"]
+
+
+@pytest.mark.parametrize("left", [61, 90])
+async def test_one_silence_in_the_last_90_seconds_ends_the_feeding(tank, left) -> None:
+    """A second request would come back after the end of the tank's countdown."""
+    await _longer_from_the_phone(tank)
+    assert await tank.poll(left=left) == ["ask"]
+    assert await tank.poll() == ["end"]
+
+
+async def test_failed_reads_near_the_end_end_the_feeding_late(tank) -> None:
+    """The price of the margin of 60 seconds: after a failed read the end can come after the countdown is over."""
+    await _longer_from_the_phone(tank)
+    assert await tank.poll(left=65) == ["ask"]
+    status = tank.cloud.async_get_device_status.side_effect
+    tank.cloud.async_get_device_status.side_effect = GizwitsCloudError("no answer")
+    assert await tank.poll() == []  # at 90 seconds the read before this one had ended the feeding
+    tank.cloud.async_get_device_status.side_effect = status
+    assert await tank.poll(left=35) == ["end"]
+
+
+async def test_refused_requests_near_the_end_do_not_keep_the_pumps_stopped(tank) -> None:
+    """61 to 90 seconds were left, and from then on the cloud refuses every request."""
+    await _longer_from_the_phone(tank)
+    tank.cloud.async_set_attrs.side_effect = GizwitsCloudError("busy")
+    assert await tank.poll(left=75) == ["ask"]
+    assert await tank.poll() == ["end"]
 
 
 async def test_feeding_ends_also_when_the_cloud_refuses_every_request(tank) -> None:

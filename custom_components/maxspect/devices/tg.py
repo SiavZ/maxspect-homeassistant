@@ -132,17 +132,17 @@ def _end_or_ask(attrs: Attrs) -> Changes:
     left = _seconds("Countdown_Feed", _FEEDING)(attrs)
     # Still the countdown from before: the tank left the last request unanswered, or nobody asked yet.
     silent = left is None or _countdown(attrs) == attrs.get("_countdown_before")
-    if over and (left is not None and left <= 90 or silent and attrs.get("_feeding_last_ask")):
+    if over and (left is not None and left <= 60 or silent and attrs.get("_feeding_last_ask")):
         # First seen now: noted before anything is sent, so that the next report of another mode drops the end.
         normal = {"Mode_Run": _NORMAL}
         return normal if seen else [{"_feeding_seen": True}, normal]
     # Whether the feeding ends if this request stays unanswered: the one before it did too, or the time ran out while
-    # nobody looked.
-    last = bool(silent and (seen or over))
+    # nobody looked, or too little of it is left to wait for one more poll.
+    last = bool(seen or over) if silent else left <= 90
     noted = {"_feeding_seen": True, "_feeding_last_ask": last}
     if over:
         noted["_feeding_until"] = 1  # over stays over: a clock that was set back catches up with the stored end again
-    if over and not silent:
+    if not silent and (over or last):
         noted["_countdown_before"] = _countdown(attrs)
     noted = {name: value for name, value in noted.items() if attrs.get(name) != value}
     ask = {"Countdown_Feed": _ASK_TIME}
