@@ -366,10 +366,13 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
 - **Feeding.** Home Assistant ends a feeding that it started: on the Gyre 15
   seconds after its countdown, on the Aquarium system with the first poll that
   comes 45 seconds or more after its duration. The Aquarium system therefore
-  needs "Enable polling for updates" switched on. Before you start a feeding
-  of the Aquarium system on the phone, wait until Home Assistant shows the run
-  mode *Normal*: a feeding started in the half minute after Home Assistant
-  ended its own can be ended too. If the Gyre cannot be reached
+  needs "Enable polling for updates" switched on. After a feeding of the
+  Aquarium system that was started in Home Assistant, start one on the phone
+  only when Home Assistant has shown the run mode *Normal* for a minute and
+  nothing of the tank was changed here in that minute: a feeding started
+  sooner can be taken for the old one and ended. A minute is usually enough.
+  That it shows *Normal* is not: it shows a *Normal* that you select here at
+  once. If the Gyre cannot be reached
   at that moment, Home Assistant tries again every minute for 10 minutes. After
   that, press *Resume pumps*. Do the same if Home Assistant was restarted during
   a feeding while it could not reach the pump: it may not end that feeding. If it
@@ -389,12 +392,15 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
   After either, look whether the pumps run again when the feeding should be
   over. To end a feeding yourself, press *Resume pumps*, or set the run mode of
   the Aquarium system to *Normal*.
-  - Aquarium system: set back by less than the feeding has run, the feeding ends
-    that much later. Set back by more, the tank's own countdown decides from the
-    next poll on. Set forward, it decides from the poll at which the clock
-    passes the planned end. The feeding then usually ends up to a minute and a
-    half early. It can end much earlier, for example when the tank leaves one
-    request of Home Assistant unanswered. The pumps then start. Set forward
+  - Aquarium system: after a clock set back, the feeding can end as much later
+    as the clock was set back, and the pumps stay stopped that long. That is
+    not so if a poll, after the tank showed the feeding, finds the clock
+    before the start of that feeding: from then on the tank's own countdown
+    decides. Set forward, the countdown decides from the first poll at which
+    the clock is 45 seconds or more past the planned end. When the countdown
+    decides, the feeding usually ends up to a minute and a half early. It can
+    end much earlier, for example when the tank leaves one request of Home
+    Assistant unanswered. The pumps then start. Set forward
     past the end in the first half minute of a feeding, before the tank showed
     it, Home Assistant may not end that feeding at all. A sleep only delays the
     end: it comes with the first or second poll after the computer wakes.

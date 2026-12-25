@@ -274,11 +274,15 @@ default: it would overwrite settings on the device. The user sees the text, and 
 
 **Feeding of the Aquarium system** (`devices/tg.py`). The start remembers the end and how long the feeding lasts
 (`_feeding_until`, `_feeding_seconds`). `_feeding_is_over` counts it as over 45 seconds after the end, and also when
-more time is left than the feeding lasts: then the clock of Home Assistant was set back. That second rule counts
-only once the tank showed the feeding (`_feeding_seen`): before that the tank has no countdown of it, and its start
-can still be on the way. From the first poll that finds a feeding over while the tank still feeds, the tank's
-countdown decides, and the stored end is set to 1: over stays over, also when the clock catches up with the old end.
-A clock set back by less than the feeding has run is not noticed, and the feeding then ends that much later. A
+more time is left than the feeding lasts: then the clock of Home Assistant was set back. That second rule counts only
+once the tank showed the feeding (`_feeding_seen`): before that the tank has no countdown of it, and its start can
+still be on the way. From the first poll that finds a feeding over while the tank still feeds, the tank's countdown
+decides. A poll that then asks for a new countdown also sets the stored end to 1: over stays over, also when the clock
+catches up with the old end. A poll that sends Normal at once stores nothing: if that Normal gets lost after a clock
+set back, and the clock is past the start again at the next poll, the feeding counts as running and ends late by the
+step. The clock is compared at the polls, not when it is set. A step back is noticed only if a poll after the tank
+showed the feeding finds the clock before the start. Otherwise the feeding ends that much later: after a step smaller
+than the time the feeding has run, and after a larger one when the clock is past the start again at that poll. A
 feeding stored by an older version has no length; 6 hours, the longest feeding, is used for it.
 Once the tank's countdown decides, `_poll` sends Normal when the last countdown in the cloud is 90 s or less, when it
 cannot be read (`_seconds` gives `None`), or when it has the same bytes as `_countdown_before`. Otherwise it asks the
@@ -293,11 +297,13 @@ ends the feeding at the next poll ("still the value from before"), however much 
 tank has answered (`homeassistant.update_entity`, a reload) is such a poll too. At the first of these polls, a new
 countdown that happens to have the bytes from before the start ends the feeding as well. The Normal that `_poll` sends
 stores nothing: the end is dropped only at a poll that shows another mode, so that a Normal that got lost is sent
-again. A feeding that is started on the phone before that poll is taken for the own one and ended, because the cloud
-still has the old countdown. And while the tank does not show the feeding, `gone` also takes `over`: a clock set past
-the end before the first report drops the stored end at that report, and a start that shows up after it is never ended
-from here. Taking `over` out of `gone` would end such a feeding at the first or second poll that shows it, if no two
-polls showed the old mode before: cut short in place of never ended.
+again. A Normal that is selected in Home Assistant does not drop it either, and `_async_poll_cloud` leaves out
+`product.poll` at a poll during which a write ended. So the entity can show Normal while the end is still stored. A
+feeding that is started on the phone before the end is dropped is taken for the own one. If the old end has passed, it
+is ended at once, because the cloud still has the old countdown. And while the tank does not show the feeding, `gone`
+also takes `over`: a clock set past the end before the first report drops the stored end at that report, and a start
+that shows up after it is never ended from here. Taking `over` out of `gone` would end such a feeding at the first or
+second poll that shows it, if no two polls showed the old mode before: cut short in place of never ended.
 `test_end_of_feeding_is_forgotten_after_it_passed` has the one assertion that then changes.
 
 ---
