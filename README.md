@@ -396,19 +396,20 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
   the Aquarium system to *Normal*.
   - Aquarium system: after a clock set back, the feeding can end as much later
     as the clock was set back, and the pumps stay stopped that long. That is
-    not so if a poll, after the tank showed the feeding, finds the clock
-    before the start of that feeding: from then on the tank's own countdown
-    decides. Set forward, the countdown decides from the first poll at which
-    the clock is 45 seconds or more past the planned end. When the countdown
-    decides, the feeding usually ends up to a minute early. It can end much
-    earlier, for example when the tank leaves two requests of Home Assistant in
-    a row unanswered. The pumps then start. It can also end up to a minute
-    after the countdown, when Home Assistant cannot reach the cloud just before
-    the end. Set forward
-    past the end in the first half minute of a feeding, before the tank showed
-    it, Home Assistant can end that feeding right after its start, or, if the
-    cloud is slow, not at all. A sleep only delays the
-    end: it comes with one of the first three polls after the computer wakes.
+    not so if a poll, after the tank showed the feeding, finds the clock before
+    the start of that feeding: from then on the tank's own countdown decides.
+    Set forward, the countdown decides from the first poll at which the clock
+    is 45 seconds or more past the planned end. When the countdown decides, the
+    feeding usually ends up to a minute early. It can end much earlier, for
+    example when the tank leaves two requests of Home Assistant in a row
+    unanswered, or when you start a longer feeding on the phone while the cloud
+    refuses the requests of Home Assistant. The pumps then start. It can also
+    end up to a minute after the countdown, when Home Assistant cannot reach
+    the cloud just before the end. Set forward past the end in the first half
+    minute of a feeding, before the tank showed it, Home Assistant can end that
+    feeding right after its start, or, if the cloud is slow, not at all. A
+    sleep only delays the end: it comes with one of the first three polls after
+    the computer wakes.
   - Gyre: the countdown that the pump tells over the LAN keeps correcting the
     planned end while it has time left. In between, and without the LAN, Home
     Assistant goes by its own clock. A clock set back, or a sleep, can end the

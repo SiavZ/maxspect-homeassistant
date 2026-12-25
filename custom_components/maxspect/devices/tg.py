@@ -136,9 +136,12 @@ def _end_or_ask(attrs: Attrs) -> Changes:
         # First seen now: noted before anything is sent, so that the next report of another mode drops the end.
         normal = {"Mode_Run": _NORMAL}
         return normal if seen else [{"_feeding_seen": True}, normal]
+    # While no request goes out, the tank cannot tell a new countdown, but the last one runs on. Only from its last
+    # change on: a request that failed here can have reached the tank all the same.
+    stale = min(attrs.get("_refused_for", 0), attrs.get("_same_for", {}).get("Countdown_Feed", 0))
     # Whether the feeding ends if this request stays unanswered: the one before it did too, or the time ran out while
     # nobody looked, or too little of it is left to wait for one more poll.
-    last = bool(seen or over) if silent else left <= 90
+    last = bool(seen or over) if silent else left - stale <= 90
     noted = {"_feeding_seen": True, "_feeding_last_ask": last}
     if over:
         noted["_feeding_until"] = 1  # over stays over: a clock that was set back catches up with the stored end again

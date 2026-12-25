@@ -284,26 +284,32 @@ step. The clock is compared at the polls, not when it is set. A step back is not
 showed the feeding finds the clock before the start. Otherwise the feeding ends that much later: after a step smaller
 than the time the feeding has run, and after a larger one when the clock is past the start again at that poll. A
 feeding stored by an older version has no length; 6 hours, the longest feeding, is used for it.
-Once the tank's countdown decides, `_end_or_ask` sends Normal in two cases: the last countdown in the cloud is 60 s
-or less, or the tank is silent and `_feeding_last_ask` is set. The tank counts as silent when its countdown cannot be
-read (`_seconds` gives `None`) or has the same bytes as `_countdown_before`, the last one that counted as an answer.
-Otherwise it asks the tank for a new one. The start sets `_countdown_before` to the countdown that was known then, so
-the first comparison is with a value from before the feeding.
+Once the tank's countdown decides, `_end_or_ask` sends Normal in two cases: the last countdown in the cloud is 60 s or
+less, or the tank is silent and `_feeding_last_ask` is set. While every request fails, the last countdown runs on (see
+below). The tank counts as silent when its countdown cannot be read (`_seconds` gives `None`) or has the same bytes as
+`_countdown_before`, the last one that counted as an answer. Otherwise it asks the tank for a new one. The start sets
+`_countdown_before` to the countdown that was known then, so the first comparison is with a value from before the
+feeding.
 `_feeding_last_ask` says that the next silence ends the feeding. A poll that asks sets it when the tank was silent (so
 the feeding ends at the second silence in a row), when 90 s or less are left (a second request would come back too
 late), and when a feeding is first seen after its end and the countdown is still the one from before it. A new
-countdown of more than 90 s clears it. Silence is
-counted from the second poll that shows the feeding, also before its time is over, so the feeding of a tank that never
-told a countdown ends at the first poll after its time. While the tank answers each request before the next poll, a
-feeding ends up to about a minute before its countdown is over (polls every 30 s).
+countdown of more than 90 s clears it. Silence is counted from the second poll that shows the feeding, also before its
+time is over, so the feeding of a tank that never told a countdown ends at the first poll after its time. While the
+tank answers each request before the next poll, a feeding ends up to about a minute before its countdown is over
+(polls every 30 s).
 Things to know before changing `_poll`.
 
 - **The order of the calls matters.** `_async_request` stores the `_` values of a call only after that call went out.
   So `_poll` returns a list when the next silence is the last one: first what to remember, then the request. If the
   flag were stored with the request, a cloud that refuses every request for the countdown would keep the pumps stopped
-  for good. While the flag is not set, a request that failed is not counted: the tank could not answer it. So if the
-  tank has answered with more than 90 s left and the cloud then refuses every request for the countdown, the feeding
-  is never ended from here.
+  for good. While the flag is not set, a request that failed is not counted: the tank could not answer it.
+- **A cloud that refuses every request must not keep the pumps stopped.** The tank then tells no new countdown, so
+  `_end_or_ask` lets the last one run on: it takes off the time since the first failed request (`_refused_for`), but
+  not more than the time since the countdown last changed (`_same_for`), because a request that timed out here can
+  have reached the tank. When 90 s or less are left that way, the next request is the last one, also if it fails. Both
+  times come from the coordinator, go by the monotonic clock, and start again after a reload or a restart: the feeding
+  then ends that much later. A longer feeding that was started on the phone while the cloud refuses every request is
+  ended by the countdown from before it, so too early.
 - **The Normal that `_poll` sends stores nothing** but, at a first sight, `_feeding_seen`. The end is dropped only at a
   poll that shows another mode, so that a Normal that got lost is sent again.
 - **The entity can show Normal while the end is still stored.** A Normal that is selected in Home Assistant does not

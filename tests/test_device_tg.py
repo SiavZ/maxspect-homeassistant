@@ -582,6 +582,76 @@ async def test_request_that_did_not_go_out_does_not_count_as_unanswered(tank) ->
     assert await tank.poll(left=20760) == ["ask"]
 
 
+async def test_countdown_runs_on_while_every_request_fails(tank) -> None:
+    """The tank answered, and from then on the cloud refuses every request: the pumps must not stay stopped."""
+    await _longer_from_the_phone(tank)
+
+    async def _send(attrs, did) -> None:
+        if "Countdown_Feed" in attrs:
+            raise GizwitsCloudError("The cloud refused the request")
+
+    tank.cloud.async_set_attrs.side_effect = _send
+    assert await tank.poll(left=20880) == ["ask"]
+    assert await tank.poll(20790) == ["ask"]
+    assert await tank.poll() == ["end"]
+    # That Normal got lost: the next poll sends it again
+    assert await tank.poll() == ["end"]
+    assert await tank.poll(Mode_Run=0) == [] and not tank.end_is_stored
+
+
+async def test_longer_feeding_during_refused_requests_is_ended_early(tank) -> None:
+    """The price: with every request refused, nobody tells that a longer feeding was started on the phone."""
+    assert await tank.poll(10, left=890, Mode_Run=3) == ["ask"]
+    assert await tank.poll(600, left=290) == ["ask"]
+    tank.cloud.async_set_attrs.side_effect = GizwitsCloudError("busy")
+    assert await tank.poll() == ["ask"]
+    # One hour was started on the phone in between, and the cloud still has the countdown from before it
+    assert await tank.poll(310) == ["ask"]
+    assert await tank.poll() == ["end"]
+
+
+async def test_cloud_that_takes_the_last_request_again_keeps_the_feeding(tank) -> None:
+    """The countdown ran out while every request failed. The tank is asked once more before the feeding ends."""
+    await _longer_from_the_phone(tank)
+    tank.cloud.async_set_attrs.side_effect = GizwitsCloudError("busy")
+    assert await tank.poll(left=3000) == ["ask"]
+    tank.cloud.async_set_attrs.side_effect = None
+    assert await tank.poll(2950) == ["ask"]
+    assert await tank.poll(left=9000) == ["ask"]
+    assert await tank.poll() == ["ask"]
+
+
+async def test_request_that_timed_out_can_have_reached_the_tank(tank) -> None:
+    """New countdowns come in although every request fails here, so there is much time left."""
+    await _longer_from_the_phone(tank)
+    tank.cloud.async_set_attrs.side_effect = GizwitsCloudError("no answer")
+    for left in range(20880, 100, -3000):
+        assert await tank.poll(3000, left=left) == ["ask"]
+    # So one lost answer does not end it either
+    assert await tank.poll() == ["ask"]
+
+
+async def test_own_feeding_of_a_tank_that_fell_silent_ends_one_poll_later(tank) -> None:
+    """The price of waiting for a second silence. A refusal that is over does not count."""
+    tank.cloud.async_set_attrs.side_effect = GizwitsCloudError("busy")
+    assert await tank.poll(10, left=800, Mode_Run=3) == ["ask"]
+    tank.cloud.async_set_attrs.side_effect = None
+    assert await tank.poll() == ["ask"]
+    assert await tank.poll(left=700) == ["ask"]
+    # Not a word from the tank after that
+    assert await tank.poll(900) == ["ask"]
+    assert await tank.poll() == ["ask"]
+    assert await tank.poll() == ["end"]
+
+
+def test_countdown_of_another_feeding_does_not_run_on(at) -> None:
+    """Requests failed long before this feeding, and it is first seen after its end: the tank is asked once."""
+    end, start = find("run_mode").write(NORMAL | {"Countdown_Feed": bytes([0, 0, 5, 0])}, "Feeding")
+    at(20 * 60)
+    old = {"Countdown_Feed": bytes([0, 0, 5, 0]), "_refused_for": 9000, "_same_for": {"Countdown_Feed": 9000}}
+    assert poll(NORMAL | end | start | old)[1] == {"Countdown_Feed": ASK}
+
+
 async def test_own_feeding_of_a_silent_tank_ends_at_the_second_silence(tank) -> None:
     """A tank that told no countdown during the whole feeding ends as before: the silence counts from the start."""
     tank.report["Countdown_Feed"] = "00000500"
