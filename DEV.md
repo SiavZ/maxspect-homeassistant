@@ -298,12 +298,14 @@ tank has answered (`homeassistant.update_entity`, a reload) is such a poll too. 
 countdown that happens to have the bytes from before the start ends the feeding as well. The Normal that `_poll` sends
 stores nothing: the end is dropped only at a poll that shows another mode, so that a Normal that got lost is sent
 again. A Normal that is selected in Home Assistant does not drop it either, and `_async_poll_cloud` leaves out
-`product.poll` at a poll during which a write ended. So the entity can show Normal while the end is still stored. A
-feeding that is started on the phone before the end is dropped is taken for the own one. If the old end has passed, it
-is ended at once, because the cloud still has the old countdown. And while the tank does not show the feeding, `gone`
-also takes `over`: a clock set past the end before the first report drops the stored end at that report, and a start
-that shows up after it is never ended from here. Taking `over` out of `gone` would end such a feeding at the first or
-second poll that shows it, if no two polls showed the old mode before: cut short in place of never ended.
+`product.poll` at a poll during which a write of `async_write` ended, and at one whose clock sync failed. A clock sync
+that works is no such write. So the entity can show Normal while the end is still stored. A feeding that is started on
+the phone before the end is dropped is taken for the own one. If the old end has passed, it is ended at once, because
+the cloud still has the old countdown. And while the tank does not show the feeding, `gone` also takes `over`: a clock
+set past the end before the first report drops the stored end at that report, and a start that shows up after it is
+never ended from here. Taking `over` out of `gone` would end such a feeding at the first or second poll that shows it,
+if no two polls showed the old mode before: cut short in place of never ended. A first report that already shows the
+feeding ends it at that poll, because the countdown is still the one noted at the start.
 `test_end_of_feeding_is_forgotten_after_it_passed` has the one assertion that then changes.
 
 ---

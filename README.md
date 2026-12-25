@@ -371,9 +371,10 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
   only when Home Assistant has shown the run mode *Normal* for a minute and
   nothing of the tank was changed here in that minute: a feeding started
   sooner can be taken for the old one and ended. A minute is usually enough.
-  That it shows *Normal* is not: it shows a *Normal* that you select here at
-  once. If the Gyre cannot be reached
-  at that moment, Home Assistant tries again every minute for 10 minutes. After
+  After a feeding that you stopped here within its first minute, wait two
+  minutes. That it shows *Normal* is not enough: it shows a *Normal* that you
+  select here at once. If the Gyre cannot be reached when its feeding should
+  end, Home Assistant tries again every minute for 10 minutes. After
   that, press *Resume pumps*. Do the same if Home Assistant was restarted during
   a feeding while it could not reach the pump: it may not end that feeding. If it
   shows the pump as off, turn the pump on instead.
