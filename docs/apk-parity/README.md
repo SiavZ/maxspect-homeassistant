@@ -399,7 +399,7 @@ Each line says what you see, then the way out.
 
 ## 7. Not checked, and still owed
 
-- **No real pump, tank or vendor cloud was used for these feeding checks.** How often a real pump reports its countdown is unmeasured. Nobody checked whether a real tank ends a feeding by itself. Earlier work fetched public lists of data points only. Nothing has been pushed.
+- **No real pump, tank or vendor cloud was used for these feeding checks.** How often a real pump reports its countdown is unmeasured. Nobody checked whether a real tank ends a feeding by itself. Earlier work fetched public lists of data points only.
 - **Aquarium 20 power.** Which value means "on" has to be checked on a real tank.
 - **The cloud's times.** The form and meaning of `updated_at` and `Date` come from the vendor's manual. It is not proven that `updated_at` moves with every report of a pump.
 - **Real lamps and tanks.** The bytes match the app's code. Nobody has seen a lamp or tank take them.
@@ -458,4 +458,4 @@ python3 -m pytest tests/ -v
 
 - Add each later round and its rulings to [reviews.md](reviews.md), in the same commit as its fixes. Add new limits to section 5 here.
 - Next, measure how often a real pump reports its countdown. The owner chose the plain sensor and Aquarium changes without the length rule. The Gyre timer stays as released.
-- The work on `feat/apk-parity` is local. Nothing has been pushed.
+- The branch `feat/apk-parity` is pushed to the fork and waits in a pull request against its `main`. It is not merged.
