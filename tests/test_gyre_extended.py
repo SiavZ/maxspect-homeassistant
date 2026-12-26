@@ -1,12 +1,12 @@
 """Regressions from XF350CE hardware validation."""
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 
 from custom_components.maxspect.api import (
     MaxspectClient, MaxspectConnectionError, READ_CONFIG_DPS, READ_STATE_NOTIFY,
-    _build_write_payload,
+    _write_payload,
 )
 from custom_components.maxspect.const import DP_LENGTHS, GYRE_DP_NAMES
 from .conftest import setup_integration
@@ -26,7 +26,7 @@ def report(values, action=0x14):
 def test_reads_never_use_the_device_write_opcode():
     assert READ_STATE_NOTIFY == bytes.fromhex("12000400000000")
     assert READ_CONFIG_DPS == bytes.fromhex("127fffffffffff")
-    assert _build_write_payload(18, 2) == bytes.fromhex("1100000004000002")
+    assert _write_payload({"Mode": 2}) == bytes.fromhex("1100000004000002")
 
 
 def test_all_47_datapoints_from_full_read_response():
@@ -62,12 +62,13 @@ def test_truncated_report_does_not_change_any_attributes():
 async def test_local_control_waits_for_matching_device_report(command, reported):
     client = MaxspectClient("192.0.2.1")
     client._connected = True
+    client._process_push(report({18: 2 if command == 4 else 3 if command == 5 else 1}))
     writer = MagicMock()
     writer.drain = AsyncMock(side_effect=lambda: client._process_push(report({18: reported})))
     client._writer = writer
     await client.async_set_mode(command)
     assert client.state.mode == reported
-    assert writer.write.call_args.args[0][-8:] == _build_write_payload(18, command)
+    assert writer.write.call_args.args[0][-8:] == _write_payload({"Mode": command})
 
 
 async def test_model_and_local_control_options(hass, gyre_config_entry):
@@ -112,7 +113,7 @@ async def test_feeding_and_resume_buttons(
             mock_maxspect_client.async_set_mode.assert_awaited_with(mode)
             mock_gizwits_cloud.async_set_mode.assert_not_awaited()
         else:
-            mock_gizwits_cloud.async_set_mode.assert_awaited_with(mode, did="test-did-001")
+            mock_gizwits_cloud.async_set_mode.assert_awaited_with(mode, did="test-did-001", check=ANY)
 
 
 async def test_local_control_uses_cloud_only_on_failure(
@@ -129,7 +130,7 @@ async def test_local_control_uses_cloud_only_on_failure(
     mock_gizwits_cloud.async_set_mode.assert_not_awaited()
     mock_maxspect_client.async_set_mode.side_effect = MaxspectConnectionError("timeout")
     await coordinator.async_set_mode(4)
-    mock_gizwits_cloud.async_set_mode.assert_awaited_with(4, did="test-did-001")
+    mock_gizwits_cloud.async_set_mode.assert_awaited_with(4, did="test-did-001", check=ANY)
 
 
 async def test_internal_program_data_has_no_redundant_raw_entity(

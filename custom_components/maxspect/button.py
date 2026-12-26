@@ -1,4 +1,4 @@
-"""Feeding controls for Gyre pumps."""
+"""Button platform for Maxspect integration."""
 
 from homeassistant.components.button import ButtonEntity
 from homeassistant.core import HomeAssistant
@@ -7,7 +7,8 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from . import MaxspectConfigEntry
 from .const import DEVICE_TYPE_GYRE, MODE_EXIT_FEED, MODE_FEED
 from .coordinator import MaxspectCoordinator
-from .entity import MaxspectEntity
+from .devices.base import Button
+from .entity import DescribedEntity, MaxspectEntity, described_entities
 
 
 async def async_setup_entry(
@@ -16,6 +17,7 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator = entry.runtime_data
+    async_add_entities(described_entities(coordinator, Button, DescribedButton))
     if not isinstance(coordinator, MaxspectCoordinator) or coordinator.device_type != DEVICE_TYPE_GYRE:
         return
     async_add_entities([
@@ -23,6 +25,13 @@ async def async_setup_entry(
         MaxspectFeedingButton(coordinator, MODE_FEED, "start_feeding", "mdi:fish"),
         MaxspectFeedingButton(coordinator, MODE_EXIT_FEED, "resume_pumps", "mdi:play"),
     ])
+
+
+class DescribedButton(DescribedEntity, ButtonEntity):
+    """A button of a product."""
+
+    async def async_press(self) -> None:
+        await self._async_write(None)
 
 
 class MaxspectFeedingButton(MaxspectEntity, ButtonEntity):

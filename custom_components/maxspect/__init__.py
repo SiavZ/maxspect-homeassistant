@@ -5,7 +5,7 @@ from __future__ import annotations
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
@@ -18,7 +18,16 @@ import logging
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS: list[Platform] = [Platform.SWITCH, Platform.SENSOR, Platform.BUTTON, Platform.BINARY_SENSOR]
+PLATFORMS: list[Platform] = [
+    Platform.BINARY_SENSOR,
+    Platform.BUTTON,
+    Platform.LIGHT,
+    Platform.NUMBER,
+    Platform.SELECT,
+    Platform.SENSOR,
+    Platform.SWITCH,
+    Platform.TIME,
+]
 
 type MaxspectConfigEntry = ConfigEntry[MaxspectCoordinator | ICV6Coordinator]
 
@@ -94,13 +103,13 @@ async def _async_setup_icv6(
 
 
 # ---------------------------------------------------------------------------
-# Gizwits setup (unchanged)
+# Gizwits setup
 # ---------------------------------------------------------------------------
 
 async def _async_setup_gizwits(
     hass: HomeAssistant, entry: MaxspectConfigEntry
 ) -> bool:
-    """Set up a Gizwits (LAN + Cloud) device entry."""
+    """Set up a Gizwits device entry: the pump over LAN and cloud, everything else over the cloud."""
     coordinator = MaxspectCoordinator(hass, entry)
     await coordinator.async_load_settings()
 
@@ -109,6 +118,9 @@ async def _async_setup_gizwits(
     except UpdateFailed as err:
         await coordinator.async_shutdown()
         raise ConfigEntryNotReady(str(err)) from err
+    except ConfigEntryAuthFailed:
+        await coordinator.async_shutdown()
+        raise
 
     coordinator.async_set_updated_data(state)
 

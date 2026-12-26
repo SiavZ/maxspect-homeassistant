@@ -27,38 +27,75 @@
         "title": "Gizwits Cloud account",
         "description": "Enter your Syna-G+ Cloud account credentials. These are needed to send control commands (on/off, mode changes) to the device.",
         "data": {
-          "cloud_username": "Email",
+          "cloud_username": "Email or phone number",
           "cloud_password": "Password",
           "cloud_region": "Region"
+        },
+        "data_description": {
+          "cloud_region": "Accounts belong to one region. The Syna-G app uses United States, or China on a phone set to Chinese, unless you chose another region in the app."
+        }
+      },
+      "device": {
+        "title": "Choose the device",
+        "description": "Choose the device to add. For a pump, choose the one that has the IP address you entered: Home Assistant cannot check that.",
+        "data": {
+          "cloud_did": "Device"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Log in again",
+        "description": "The cloud no longer accepts the saved login of {account}. Enter the current password.",
+        "data": {
+          "cloud_password": "Password",
+          "cloud_region": "Region"
+        },
+        "data_description": {
+          "cloud_region": "Accounts belong to one region. The Syna-G app uses United States, or China on a phone set to Chinese, unless you chose another region in the app."
         }
       }
     },
     "error": {
       "cannot_connect": "Failed to connect to the device. Check the IP address and ensure the device is on the same network.",
-      "cloud_auth_failed": "Cloud login failed. Check your Syna-G+ Cloud credentials and region.",
-      "cloud_device_not_found": "Login succeeded but no devices were found on this account. Check that the device is bound to this account in the Syna-G+ app, and that the correct region is selected.",
+      "cloud_auth_failed": "Wrong login. Check the email or phone number, the password and the region. An app login with Google or Facebook does not work here.",
+      "cloud_cannot_connect": "Cannot reach the cloud, or it did not answer correctly. Try again in a few minutes.",
+      "cloud_device_not_found": "Login succeeded but no supported Maxspect devices were found on this account. Check that the device is bound to this account in the Syna-G+ app, and that the correct region is selected.",
+      "cloud_no_new_device": "This account has no other light or aquarium to add. Devices that are already set up are left out. To add a pump, start again and choose Gyre pump.",
+      "cloud_no_new_pump": "This account has no Gyre pump that is not set up yet. If a pump has a new IP address, remove its old entry from Home Assistant first. To add a light or an aquarium, start again and choose Light or aquarium.",
+      "wrong_account": "This device is not on the account in this region. Check the region.",
       "unknown": "An unexpected error occurred."
     },
     "abort": {
-      "already_configured": "This device is already configured."
+      "already_configured": "This device is already configured.",
+      "reauth_successful": "The login was updated."
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Pump models",
-        "description": "Select the model printed on each pump if automatic identification is incorrect. This only changes identification in Home Assistant.",
+        "description": "Select the model printed on each pump if automatic identification is incorrect. This only changes what Home Assistant shows. To write the model to the controller, use the selects Pump A model and Pump B model of the device.",
         "data": {
-          "model_a": "Pump A model",
-          "model_b": "Pump B model",
+          "model_a": "Pump A model shown in Home Assistant",
+          "model_b": "Pump B model shown in Home Assistant",
           "local_control": "Use confirmed LAN control (default; cloud fallback)",
           "device_mac": "Device MAC address (optional)",
           "firmware_version": "App-confirmed firmware version (fallback only)"
         }
+      },
+      "device": {
+        "title": "Device options",
+        "data": {
+          "clock_sync": "Set the device clock automatically",
+          "edition": "Edition"
+        },
+        "data_description": {
+          "clock_sync": "Schedules run on the clock of the device.",
+          "edition": "Printed on the lamp. It changes names, colour modes and the species of Easy Setup in Home Assistant."
+        }
       }
     },
     "error": {"invalid_options": "Check the pump models and the device MAC address."},
-    "abort": {"options_not_supported": "These options are available for Gyre controllers only."}
+    "abort": {"options_not_supported": "This device has no options."}
   },
   "entity": {
     "button": {
@@ -86,7 +123,7 @@
       "feed_duration": { "name": "Feed duration" },
       "model_a":       { "name": "Pump A model" },
       "model_b":       { "name": "Pump B model" },
-      "wash_reminder": { "name": "Wash reminder" },
+      "wash_reminder": { "name": "Cleaning due in" },
       "channel_1":     { "name": "Channel 1" },
       "channel_2":     { "name": "Channel 2" },
       "channel_3":     { "name": "Channel 3" },
@@ -95,10 +132,206 @@
       "channel_6":     { "name": "Channel 6" },
       "channel_7":     { "name": "Channel 7" },
       "channel_8":     { "name": "Channel 8" },
-      "temperature_1": { "name": "Temperature 1" },
-      "temperature_2": { "name": "Temperature 2" },
+      "temperature_1": { "name": "Main probe temperature" },
+      "temperature_2": { "name": "Secondary probe temperature" },
       "pump_level":    { "name": "Pump level" },
       "skimmer_level": { "name": "Skimmer level" }
+    }
+  },
+  "services": {
+    "set_schedule": {
+      "name": "Set the light schedule",
+      "description": "Replaces the daily schedule of an L165, L260/L290 or E8 light. The light must be in mode Auto. On the E8, set power saving again afterwards if you use it.",
+      "fields": {
+        "points": {
+          "name": "Time points",
+          "description": "1 to 12 points. Each has a time and either one level for all channels, or one value per channel (L165 and L260/L290: 6, E8: 8), from 0 to 100."
+        },
+        "color_temperature": {
+          "name": "Color temperature",
+          "description": "L165: 12000K, 16000K, 20000K, or for the Blue edition Blue SPS, Blue LPS. L260/L290 and E8: a level from 0 to 9. Leave it out to keep the present one."
+        }
+      }
+    },
+    "easy_setup": {
+      "name": "Easy setup",
+      "description": "Makes the settings of an L165, L260/L290 or E8 light from the kind of animals in the tank, like Easy Setup in the app. Replaces the stored schedule (mode auto) or the channel levels (mode manual).",
+      "fields": {
+        "mode": {
+          "name": "Mode",
+          "description": "Make a schedule (auto) or fixed levels (manual)."
+        },
+        "species": {
+          "name": "Animals",
+          "description": "What lives in the tank."
+        },
+        "color_temperature": {
+          "name": "Color temperature",
+          "description": "L165: 12000K, 16000K, 20000K, or for the Blue edition Blue SPS, Blue LPS. L260/L290 and E8: a level from 0 to 9. Left out: the L165 takes 16000K, its Blue edition the mode of the animals, and the other lights keep the present level."
+        },
+        "sunrise": {
+          "name": "Sunrise",
+          "description": "Start of the day, for mode auto. Default: 11:30 for the L165, 06:00 for the others."
+        },
+        "sunset": {
+          "name": "Sunset",
+          "description": "End of the day, for mode auto, at least 4 hours after sunrise. Default: 21:00 for the L165, 18:00 for the others."
+        }
+      }
+    },
+    "adjust_schedule": {
+      "name": "Adjust the light schedule",
+      "description": "Changes the whole stored schedule of an L260/L290 or E8 light, which must be in mode Auto. Give one of the fields.",
+      "fields": {
+        "brightness": {
+          "name": "Brightness",
+          "description": "Makes every point brighter or darker."
+        },
+        "move": {
+          "name": "Move",
+          "description": "Moves the whole schedule later, or earlier with a negative number."
+        },
+        "stretch": {
+          "name": "Stretch",
+          "description": "Makes the day longer, or shorter with a negative number. Not for a schedule with light at midnight."
+        }
+      }
+    },
+    "adjust_brightness": {
+      "name": "Adjust the brightness",
+      "description": "Makes all channels of an L260/L290 or E8 light brighter or darker. The light must be in mode Manual.",
+      "fields": {
+        "brightness": {
+          "name": "Brightness",
+          "description": "The change."
+        }
+      }
+    },
+    "set_cloud_pattern": {
+      "name": "Set the cloud pattern",
+      "description": "Lets an E8 light follow the daylight of a reef. Replaces the stored schedule. The light must be in mode Auto, with no other auto programme on.",
+      "fields": {
+        "season": {
+          "name": "Season",
+          "description": "The season at the reef."
+        },
+        "region": {
+          "name": "Reef",
+          "description": "Where the reef is. Leave it out to use your own sunrise and sunset. The light cannot store Great Barrier Reef by name: Home Assistant and the app show it as Custom afterwards."
+        },
+        "sunrise": {
+          "name": "Sunrise",
+          "description": "Your own sunrise. Give it together with sunset."
+        },
+        "sunset": {
+          "name": "Sunset",
+          "description": "Your own sunset. Give it together with sunrise."
+        }
+      }
+    },
+    "set_photo_light": {
+      "name": "Set the photo light",
+      "description": "Sets the light of an L260/L290 or E8 for taking pictures. The light must be in Photo mode. Opening the light in the app while it is in Photo mode replaces these values with the app's own.",
+      "fields": {
+        "values": {
+          "name": "Values",
+          "description": "One value per channel, from 0 to 100, in the order of the channels on the device page (L260/L290: 6, E8: 8)."
+        }
+      }
+    },
+    "preview_light": {
+      "name": "Preview light",
+      "description": "Shows light levels on an L165, L260/L290 or E8 without storing them. The light must be in mode Auto. How long the lamp shows them has not been tested on a real lamp.",
+      "fields": {
+        "values": {
+          "name": "Values",
+          "description": "One value for each channel, from 0 to 100: 6 on the L165 and L260/L290, 8 on the E8."
+        }
+      }
+    },
+    "start_demo": {
+      "name": "Start the schedule demo",
+      "description": "Plays the whole day of an L165, L260/L290 or E8 light in a few minutes. The light must be in mode Auto.",
+      "fields": {
+        "loop": {
+          "name": "Repeat",
+          "description": "Start again at the end, until it is stopped."
+        },
+        "time": {
+          "name": "Start time",
+          "description": "The time of the day to start from."
+        }
+      }
+    },
+    "set_gyre_flow": {
+      "name": "Set the water movement",
+      "description": "Sets both Gyre pumps in one step and switches to Water movement. The pump must be on.",
+      "fields": {
+        "pump_a": {
+          "name": "Pump A",
+          "description": "pattern and speed (-100 to 100 %, negative is reverse). Depending on the pattern also min_speed (the second speed, in the same steps of 10 % and lower than speed), and pulse_time, ramp_up, ramp_down, hold_high and hold_low in seconds."
+        },
+        "pump_b": {
+          "name": "Pump B",
+          "description": "Like pump A. Only pump B can use Synchronized, Anti-synchronized, Timed delay and Reversed timed delay."
+        },
+        "activate": {
+          "name": "Activate",
+          "description": "Also switch the pump to Water movement. Default: on."
+        }
+      }
+    },
+    "set_gyre_schedule": {
+      "name": "Set the pump schedule",
+      "description": "Replaces the daily schedule of the Gyre pumps and switches to User program. The pump must be on.",
+      "fields": {
+        "points": {
+          "name": "Time points",
+          "description": "1 to 12 points on the hour or half hour. Each has a time, pump_a and pump_b, like in the action Set the water movement. Give either points or a preset."
+        },
+        "preset": {
+          "name": "Preset",
+          "description": "One of the 5 schedules that are built into the app."
+        },
+        "activate": {
+          "name": "Activate",
+          "description": "Also switch the pump to User program. Default: on."
+        },
+        "sync_clock": {
+          "name": "Set the clock",
+          "description": "Set the clock of the pump first. Default: on."
+        }
+      }
+    },
+    "set_wave_pumps": {
+      "name": "Set the flow pumps",
+      "description": "Sets both Gyre flow pumps of an Aquarium system in one step. The tank must be in run mode Normal.",
+      "fields": {
+        "mode_a": {
+          "name": "Pump A mode",
+          "description": "How pump A moves the water."
+        },
+        "flow_a": {
+          "name": "Pump A flow",
+          "description": "Negative is reverse."
+        },
+        "time_a": {
+          "name": "Pump A time",
+          "description": "For the pulsing modes only."
+        },
+        "mode_b": {
+          "name": "Pump B mode",
+          "description": "Synchronized and Anti-synchronized follow pump A, which then must not run at constant speed."
+        },
+        "flow_b": {
+          "name": "Pump B flow",
+          "description": "Negative is reverse."
+        },
+        "time_b": {
+          "name": "Pump B time",
+          "description": "For the pulsing modes only."
+        }
+      }
     }
   }
 }

@@ -15,7 +15,7 @@ Tests cover:
 from __future__ import annotations
 
 import time
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -87,7 +87,7 @@ class TestWriteCooldownIntegration:
         else:
             assert coordinator._write_lock_until > time.monotonic()
         mock_gizwits_cloud.async_set_mode.assert_called_once_with(
-            MODE_OFF, did="test-did-001",
+            MODE_OFF, did="test-did-001", check=ANY,
         )
 
     async def test_cooldown_activated_after_turn_off(
@@ -103,7 +103,7 @@ class TestWriteCooldownIntegration:
         coordinator = gyre_config_entry.runtime_data
         assert coordinator._write_lock_until == 0.0
 
-        async def _set_mode_side_effect(mode, did=None):
+        async def _set_mode_side_effect(mode, did=None, check=None):
             pass  # Don't mutate state — let coordinator handle it
 
         mock_gizwits_cloud.async_set_mode.side_effect = _set_mode_side_effect

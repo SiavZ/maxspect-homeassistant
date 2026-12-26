@@ -7,6 +7,8 @@ Valid model_a and model_b values are set once, from cloud or LAN.
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
 
 from custom_components.maxspect.api import MaxspectClient, MaxspectDeviceState
@@ -197,3 +199,19 @@ class TestModelImmutability:
         assert "model DP 20" in caplog.text
         assert "model DP 21" in caplog.text
         assert "differs from cached" in caplog.text
+
+    async def test_model_written_by_home_assistant_becomes_the_cached_model(self) -> None:
+        """Only the value Home Assistant wrote passes the guard, and only for that write."""
+        client = MaxspectClient("192.0.2.1")
+        flags = _flags_for_dps(20, 21)
+        client._process_push(b"\x14" + flags + b"\x00\x00")
+        client._process_push(b"\x14" + _flags_for_dps(18) + b"\x01")
+        client._connected = True
+        client._writer = MagicMock(drain=AsyncMock())
+        client._writer.write.side_effect = lambda frame: client._process_push(b"\x14" + frame[9:])
+
+        await client.async_write_attrs({"Model_A": 1, "Model_B": 0})
+        assert (client.state.model_a, client.state.model_b) == (1, 0)
+
+        client._process_push(b"\x14" + flags + b"\x00\x01")
+        assert (client.state.model_a, client.state.model_b) == (1, 0)

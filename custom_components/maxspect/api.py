@@ -23,7 +23,8 @@ import logging
 import struct
 import time
 from datetime import datetime, timedelta
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -50,10 +51,12 @@ from .const import (
     MODE_OFF,
     MODE_ON,
     MODE_EXIT_FEED,
+    MODE_FEED,
     MODE_PROGRAMMING,
     MODE_WATER_FLOW,
     POLL_INTERVAL,
 )
+from .gyre_program import decode_program, encode_program
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -63,9 +66,65 @@ READ_STATE_NOTIFY = bytes([ACTION_READ]) + b"\x00\x04\x00\x00\x00\x00"
 # Request all 47 schema data points, including settings and diagnostics.
 READ_CONFIG_DPS = bytes([ACTION_READ]) + b"\x7f\xff\xff\xff\xff\xff"
 
+# The only data points Home Assistant may write: lowest and highest value, or a full-length blob.
+_WRITE_RANGES = {2: (1, 1), 18: (0, 5), 19: (5, 120), 20: (0, 1), 21: (0, 1), 22: (0, 100)}
+_WRITE_BLOBS = (34, 35, 36)
+
+# The pump does not report these back with the value that was sent.
+_NOT_CONFIRMED = ("Factory_Settings", "Time")
+
+# Seconds to wait for the report of a write: before and after asking for a full status.
+_CONFIRM_WAITS = (2.0, 6.0)
+
+
+_POWER_OFF = {"Mode": MODE_OFF}
+
 
 class MaxspectConnectionError(Exception):
     """Error communicating with the Maxspect device."""
+
+
+class MaxspectWriteStopped(Exception):
+    """The write was stopped on purpose or may have arrived: do not send it another way."""
+
+
+def protection(mode: int | None, values: Mapping[str, Any]) -> str | None:
+    """Why `values` must not go to a pump in this mode, or None.
+
+    Off and feeding protect hands in the tank: only power on and resume end them. Power off always works,
+    and power on also while the mode is not known.
+    """
+    if values == _POWER_OFF:
+        return None
+    if mode is None and values != {"Mode": MODE_ON}:
+        return "The pump has not reported its mode yet. Try again in a moment."
+    if mode == MODE_OFF and values != {"Mode": MODE_ON}:
+        return "The pump is off. Turn it on first."
+    if mode == MODE_FEED and values != {"Mode": MODE_EXIT_FEED}:
+        return "The pump is paused for feeding. Resume the pumps first."
+    return None
+
+
+def changed_elsewhere(
+    values: Mapping[str, Any], reported: Mapping[str, Any], known: Iterable[Mapping[str, Any]]
+) -> str | None:
+    """Why `values` must not be sent after this report, or None.
+
+    An edit also carries values that nobody edited, for example those of the other pump. A report that is
+    neither what the edit was made from (`known`) nor what it sends is a newer change, which it would undo.
+    """
+    names = [
+        name for name, value in values.items()
+        if name in reported and name not in ("Mode", *_NOT_CONFIRMED)
+        and (seen := [one[name] for one in known if name in one])
+        and not any(_report_confirms(name, one, reported[name]) for one in (value, *seen))
+    ]
+    if names:
+        return (
+            f"{', '.join(names)} was changed somewhere else at the same time. Nothing more was sent. "
+            'If this happens every time, "Refresh schedule and settings" can help.'
+        )
+    return None
 
 
 @dataclass
@@ -170,19 +229,46 @@ def _dp_data_offset(flags: bytes, dp_id: int) -> int:
     return offset
 
 
-def _dp_attr_flags(dp_id: int) -> bytes:
-    """Build 6-byte attr_flags with a single DP bit set."""
-    flags = bytearray(ATTR_FLAGS_LEN)
-    byte_idx = ATTR_FLAGS_LEN - 1 - (dp_id // 8)
-    bit_idx = dp_id % 8
-    if 0 <= byte_idx < ATTR_FLAGS_LEN:
-        flags[byte_idx] = 1 << bit_idx
-    return bytes(flags)
+def _is_clean(dp: int, value: bytes) -> bool:
+    """A real date and time, or a program exactly as the app writes it."""
+    if dp == 34:
+        with suppress(ValueError):
+            return value[0] == 0 and value[1] <= 99 and bool(datetime(2000 + value[1], *value[2:]))
+        return False
+    entries = decode_program(value, scheduled=dp == 36)
+    return bool(entries) and encode_program(entries, scheduled=dp == 36) == value
 
 
-def _build_write_payload(dp_id: int, value: int) -> bytes:
-    """Build a write payload for a uint8 DP: [0x11] [flags (6B)] [value (1B)]."""
-    return bytes([ACTION_WRITE]) + _dp_attr_flags(dp_id) + bytes([value & 0xFF])
+def _write_payload(values: Mapping[str, int | bytes]) -> bytes:
+    """Build a write payload: [0x11] [flags (6B)] [values, ordered by data point ID].
+
+    A flagged data point without its full value makes the pump use leftover bytes,
+    so anything unknown, short or out of range raises.
+    """
+    flags, data = 0, b""
+    for dp, value in sorted((GYRE_DP_NAMES.index(name), value) for name, value in values.items()):
+        if dp in _WRITE_BLOBS:
+            valid = type(value) is bytes and len(value) == DP_LENGTHS[dp] and _is_clean(dp, value)
+        else:
+            low, high = _WRITE_RANGES.get(dp, (1, 0))
+            valid = type(value) is int and low <= value <= high
+        if not valid:
+            raise ValueError(f"Refusing to write {GYRE_DP_NAMES[dp]}: the value or the attribute is not allowed")
+        flags |= 1 << dp
+        data += value if isinstance(value, bytes) else bytes([value])
+    if not flags:
+        raise ValueError("Nothing to write")
+    return bytes([ACTION_WRITE]) + flags.to_bytes(ATTR_FLAGS_LEN, "big") + data
+
+
+def _report_confirms(name: str, sent: int | bytes, reported: Any) -> bool:
+    if name == "Mode":
+        return _mode_matches_request(sent, reported)
+    if isinstance(sent, bytes):
+        # Decoded, because the pump may count one trailing zero in the length byte.
+        scheduled = name == "Auto"
+        return decode_program(sent, scheduled=scheduled) == decode_program(reported, scheduled=scheduled)
+    return sent == reported
 
 
 def _mode_matches_request(requested: int, reported: int) -> bool:
@@ -202,7 +288,7 @@ def _mode_from_report(attrs: Mapping[str, Any]) -> int | None:
         except ValueError:
             _LOGGER.warning("Invalid Bak24 hex in mode report")
             return None
-        if data and data[0] in MODE_NAMES:
+        if len(data) >= 17 and data[0] in MODE_NAMES:
             return data[0]
     return None
 
@@ -283,10 +369,17 @@ class MaxspectClient:
         self._state = MaxspectDeviceState()
         self._listener_task: asyncio.Task[None] | None = None
         self._state_event = asyncio.Event()
-        self._mode_event = asyncio.Event()
         self._mode_lock = asyncio.Lock()
-        self._reported_mode: int | None = None
+        # What the pump reported last on this connection.
+        self._reported: dict[str, Any] = {}
+        self._expected_models: dict[str, int] = {}
+        self._power_offs = 0
         self._status_event = asyncio.Event()
+        self._unconfirmed: dict[str, int | bytes] = {}
+        self._confirmed_event = asyncio.Event()
+        self._write_serial = 0
+        # Whether the last write got as far as sending, so that the pump may have it without an answer.
+        self.write_sent = False
         self._polling = polling
         self._last_traffic = 0.0
         self._last_full_read = 0.0
@@ -307,9 +400,19 @@ class MaxspectClient:
     @property
     def lan_status_available(self) -> bool:
         return (
-            self.connected and self._reported_mode is not None
+            self.connected and "Mode" in self._reported
             and time.monotonic() - self._last_traffic < HEARTBEAT_INTERVAL * 3
         )
+
+    @property
+    def reported_mode(self) -> int | None:
+        """The mode the pump itself reported last, however long ago."""
+        return self._reported.get("Mode")
+
+    @property
+    def live_mode(self) -> int | None:
+        """The same, but only from a connection that is open and not silent."""
+        return self.reported_mode if self.lan_status_available else None
 
     def set_update_callback(self, callback: Callable[[], None]) -> None:
         self._update_callback = callback
@@ -338,7 +441,8 @@ class MaxspectClient:
             ) from err
 
         self._connected = True
-        self._reported_mode = None
+        self._reported = {}
+        self.received_attribute_names = set()
         self._last_traffic = 0.0
         self._last_full_read = 0.0
         self._status_event.clear()
@@ -365,10 +469,7 @@ class MaxspectClient:
         if resp is None or resp["cmd"] != CMD_DEV_INFO_RESP:
             raise MaxspectConnectionError("No device info response")
 
-        binding_key = resp["payload"]
-        _LOGGER.debug("Binding key: %s", binding_key.hex())
-
-        self._writer.write(_build_frame(CMD_BIND_REQ, payload=binding_key))
+        self._writer.write(_build_frame(CMD_BIND_REQ, payload=resp["payload"]))
         await self._writer.drain()
 
         resp = await _read_frame(self._reader, timeout=5)
@@ -505,9 +606,20 @@ class MaxspectClient:
         self.last_report_attrs = self.apply_attributes(attrs)
         self.received_attribute_names.update(self.last_report_attrs)
         reported_mode = _mode_from_report(self.last_report_attrs)
+        reports = dict(self.last_report_attrs)
         if reported_mode is not None:
-            self._reported_mode = reported_mode
-            self._mode_event.set()
+            reports["Mode"] = reported_mode
+        self._unconfirmed = {
+            name: sent for name, sent in self._unconfirmed.items()
+            if name not in reports or not _report_confirms(name, sent, reports[name])
+        }
+        if not self._unconfirmed:
+            self._confirmed_event.set()
+        # Telemetry shows only "on" while a program runs. The mode reported before says more.
+        if reported_mode == MODE_ON and self._reported.get("Mode") in (MODE_WATER_FLOW, MODE_PROGRAMMING):
+            reports["Mode"] = self.last_report_attrs.get("Mode", self._reported["Mode"])
+        self._reported.update(reports)
+        if reported_mode is not None:
             self._status_event.set()
         self._last_traffic = time.monotonic()
         self._state_event.set()
@@ -518,7 +630,8 @@ class MaxspectClient:
         """Validate and merge named attributes, preserving existing valid values."""
         accepted = dict(attrs)
         state = self._state
-        for name, low, high in (("Mode", 0, 5), ("Time_Feed", 5, 120), ("Wash", 0, 255)):
+        mode_before = state.mode
+        for name, low, high in (("Mode", 0, 5), ("Time_Feed", 5, 120), ("Wash", 0, 100)):
             if name not in accepted:
                 continue
             value = accepted[name]
@@ -582,6 +695,10 @@ class MaxspectClient:
             if not state._model_initialized and dp not in state._initialized_models:
                 setattr(state, field_name, value)
                 state._initialized_models.add(dp)
+            elif self._expected_models.get(name) == value:
+                # Home Assistant wrote this model itself and the pump now reports it.
+                setattr(state, field_name, value)
+                del self._expected_models[name]
             elif value != cached:
                 _LOGGER.warning(
                     "Device %s reported model DP %d=%d, which differs from cached %d; keeping cached model",
@@ -589,6 +706,8 @@ class MaxspectClient:
                 )
         if state._initialized_models == {20, 21}:
             state._model_initialized = True
+        if state.mode == MODE_FEED != mode_before:
+            state.generic_attrs.pop("Countdown_Feed", None)  # the pump keeps the one of the last feeding
         state.generic_attrs.update(accepted)
         return accepted
 
@@ -624,6 +743,8 @@ class MaxspectClient:
         except asyncio.TimeoutError as err:
             _LOGGER.warning("No status from %s within 10s", self._host)
             raise MaxspectConnectionError("No operating-mode status received within 10s") from err
+        if "Mode" not in self._reported:  # a power off ended the wait
+            raise MaxspectConnectionError("No operating-mode status received yet")
 
         return self._state
 
@@ -632,33 +753,144 @@ class MaxspectClient:
         await self.async_connect()
         await self.async_disconnect()
 
-    async def async_set_mode(self, mode: int) -> None:
-        """Write Mode DP (18), then wait for an actual device mode report."""
-        async with self._mode_lock:
-            await self._async_set_mode(mode)
+    @property
+    def turning_off(self) -> bool:
+        """A power off runs or waits: nothing else may be sent."""
+        return self._power_offs > 0
 
-    async def _async_set_mode(self, mode: int) -> None:
-        """Serialize writes so another command cannot consume confirmation."""
-        if mode not in MODE_NAMES:
-            raise ValueError("Unsupported Gyre mode")
+    @contextmanager
+    def power_off(self) -> Iterator[None]:
+        """While open, every other write ends and sends nothing more."""
+        self._power_offs += 1
+        self._confirmed_event.set()
+        self._status_event.set()
+        try:
+            yield
+        finally:
+            self._power_offs -= 1
+
+    def expect_models(self, values: Mapping[str, Any]) -> None:
+        """Accept these models as the new ones when the pump reports them, however late."""
+        # Both models are always sent. The one the pump already has is no choice made here.
+        self._expected_models.update({
+            name: value for name, value in values.items()
+            if name in ("Model_A", "Model_B") and self._state.generic_attrs.get(name) != value
+        })
+
+    async def async_set_mode(self, mode: int) -> None:
+        """Write the mode, then wait until the pump reports it."""
+        await self.async_write_attrs({"Mode": mode})
+
+    async def async_write_attrs(
+        self, values: dict[str, int | bytes], known: Iterable[Mapping[str, Any]] = ()
+    ) -> None:
+        """Write all values in one frame, then wait until the pump reports them.
+
+        `known` is what `values` was made from, see changed_elsewhere(). Factory_Settings and Time only
+        have to be sent. Raises ValueError for a value the pump must never get, MaxspectConnectionError
+        when it may be sent another way, and MaxspectWriteStopped when it must not.
+        """
+        payload = _write_payload(values)
+        with self.power_off() if values == _POWER_OFF else nullcontext():
+            async with self._mode_lock:
+                self.write_sent = False
+                try:
+                    await self._async_write_attrs(values, payload, known)
+                except OSError as err:
+                    raise MaxspectConnectionError(f"Connection to the pump was lost: {err}") from err
+                finally:
+                    self._unconfirmed = {}
+
+    async def _async_write_attrs(
+        self, values: dict[str, int | bytes], payload: bytes, known: Iterable[Mapping[str, Any]]
+    ) -> None:
+        # Also from a connection that was lost: `values` was built from that.
+        known = [*known, dict(self._reported)]
         if not self.connected:
             await self.async_connect()
-        assert self._writer is not None
-
-        self._mode_event.clear()
-        payload = _build_write_payload(dp_id=18, value=mode)
-        self._writer.write(_build_frame(CMD_DATA_SEND, payload=payload))
-        await self._writer.drain()
-        _LOGGER.debug("Sent Mode=%d to %s", mode, self._host)
+        await self._async_check(values)
+        confirmable = {name: value for name, value in values.items() if name not in _NOT_CONFIRMED}
+        self._unconfirmed = dict(confirmable)
+        self._check_unchanged(values, known)
+        known.append(dict(self._reported))
+        self.expect_models(values)
         try:
-            async with asyncio.timeout(8):
-                while True:
-                    await self._mode_event.wait()
-                    self._mode_event.clear()
-                    if self._reported_mode is not None and _mode_matches_request(mode, self._reported_mode):
-                        return
-        except TimeoutError as err:
-            raise MaxspectConnectionError("Device did not confirm the requested mode") from err
+            await self._async_send(CMD_DATA_SEND, payload)
+        except OSError as err:
+            if confirmable == values:
+                raise
+            raise MaxspectWriteStopped(
+                "The connection to the pump was lost while sending. Check the pump before you try again."
+            ) from err
+        _LOGGER.debug("Sent %s to %s", ", ".join(values), self._host)
+        if await self._async_confirmed(values, known):
+            return
+
+        await self._async_check(values)
+        # The first form is known to work for the mode. The app sends everything as command 0x0093
+        # with a serial number.
+        if set(self._unconfirmed) != {"Mode"}:
+            self._check_unchanged(values, known)
+            self._write_serial += 1
+            serial = struct.pack(">I", self._write_serial)
+            await self._async_send(0x0093, serial + _write_payload(confirmable))
+            if await self._async_confirmed(values, known):
+                return
+            self._check_unchanged(values, known)  # the caller may send it again through the cloud
+        raise MaxspectConnectionError(
+            f"The pump did not confirm the change of {', '.join(self._unconfirmed)}."
+        )
+
+    def _check_unchanged(self, values: Mapping[str, Any], known: Iterable[Mapping[str, Any]]) -> None:
+        if text := changed_elsewhere(values, self._reported, known):
+            raise MaxspectWriteStopped(text)
+
+    async def _async_check(self, values: Mapping[str, Any]) -> None:
+        """Directly before a frame: look at the mode the pump reported on this very connection."""
+        if values == _POWER_OFF:
+            return
+        if self.live_mode is None and not self.turning_off and protection(None, values):
+            await self.async_request_status()
+        if self.turning_off:
+            raise MaxspectWriteStopped("The pump is being turned off.")
+        if text := protection(self.live_mode, values):
+            raise MaxspectWriteStopped(text)
+
+    async def _async_send(self, command: int, payload: bytes) -> None:
+        if not self.connected:
+            raise MaxspectConnectionError("Connection to the pump was lost.")
+        assert self._writer is not None
+        self.write_sent = True
+        self._writer.write(_build_frame(command, payload=payload))
+        await self._writer.drain()
+
+    async def _async_confirmed(self, values: Mapping[str, Any], known: Iterable[Mapping[str, Any]]) -> bool:
+        """Wait for the reports of a write; ask for a full status if they do not come."""
+        sent_at = time.monotonic()
+        for attempt, wait in enumerate(_CONFIRM_WAITS):
+            with suppress(TimeoutError):
+                async with asyncio.timeout(wait):
+                    while self._unconfirmed and (self._unconfirmed == _POWER_OFF or not self.turning_off):
+                        self._confirmed_event.clear()
+                        await self._confirmed_event.wait()
+            if not self._unconfirmed:
+                return True
+            if self.turning_off and self._unconfirmed != _POWER_OFF:
+                raise MaxspectWriteStopped("The pump is being turned off.")
+            if not self.connected:
+                self._check_unchanged(values, known)
+                raise MaxspectConnectionError(
+                    "Connection to the pump was lost before it confirmed the change."
+                )
+            # A pump that already has the value does not report it again. One that says nothing at all may be gone.
+            if self._last_traffic >= sent_at and all(
+                name in self._reported and _report_confirms(name, sent, self._reported[name])
+                for name, sent in self._unconfirmed.items()
+            ):
+                return True
+            if attempt == 0:
+                await self.async_request_full_status()
+        return False
 
     async def async_turn_on(self) -> None:
         """Turn the pump on by restoring the last active mode."""

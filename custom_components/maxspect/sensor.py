@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -12,7 +13,6 @@ from homeassistant.components.sensor import (
 from homeassistant.const import (
     EntityCategory,
     UnitOfElectricPotential,
-    UnitOfTemperature,
     UnitOfTime,
 )
 from homeassistant.core import HomeAssistant, callback
@@ -20,25 +20,17 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import MaxspectConfigEntry
 from .const import (
-    AQUARIUM_20_MODE_NAMES,
     CONF_DEVICE_PROTOCOL,
     DEVICE_PROTOCOL_ICV6,
-    DEVICE_TYPE_AQUARIUM_20,
-    DEVICE_TYPE_AQUARIUM_SYS,
     DEVICE_TYPE_GYRE,
-    DEVICE_TYPE_LED_6CH,
-    DEVICE_TYPE_LED_8CH,
-    DEVICE_TYPE_LED_E8,
-    LED_6CH_MODE_NAMES,
-    LED_8CH_MODE_NAMES,
-    LED_CHANNEL_COUNT,
     MODE_NAMES,
     GYRE_DP_NAMES,
     GYRE_INTERNAL_ONLY_DPS,
 )
 from .coordinator import MaxspectCoordinator
 from .gyre_program import decode_serial_number
-from .entity import ICV6Entity, MaxspectEntity, MaxspectReportedEntity
+from .devices.base import Sensor
+from .entity import DescribedEntity, ICV6Entity, MaxspectEntity, MaxspectReportedEntity, described_entities
 from .icv6_api import ICV6_MODE_NAMES, ICV6_DEVICE_TYPES, compute_current_levels
 from .icv6_coordinator import ICV6Coordinator
 
@@ -76,10 +68,10 @@ async def async_setup_entry(
     # ── Gizwits path ─────────────────────────────────────────────────────
     assert isinstance(coordinator, MaxspectCoordinator)
     unique_base = coordinator.config_entry.unique_id or coordinator.client.host
-    dt = coordinator.device_type
+    entities: list[SensorEntity] = described_entities(coordinator, Sensor, DescribedSensor)
 
-    if dt == DEVICE_TYPE_GYRE:
-        entities: list[SensorEntity] = _gyre_sensors(coordinator, unique_base)
+    if coordinator.device_type == DEVICE_TYPE_GYRE:
+        entities.extend(_gyre_sensors(coordinator, unique_base))
         entities.extend([
             MaxspectProgramSensor(coordinator, unique_base, "schedule"),
             MaxspectProgramSensor(coordinator, unique_base, "refresh"),
@@ -91,20 +83,12 @@ async def async_setup_entry(
             for dp in range(17, len(GYRE_DP_NAMES))
             if dp not in GYRE_INTERNAL_ONLY_DPS
         )
-    elif dt in (DEVICE_TYPE_LED_6CH, DEVICE_TYPE_LED_8CH, DEVICE_TYPE_LED_E8):
-        entities = _led_sensors(coordinator, unique_base, dt)
-    elif dt == DEVICE_TYPE_AQUARIUM_20:
-        entities = _aquarium_20_sensors(coordinator, unique_base)
-    elif dt == DEVICE_TYPE_AQUARIUM_SYS:
-        entities = _aquarium_sys_sensors(coordinator, unique_base)
-    else:
-        entities = _gyre_sensors(coordinator, unique_base)
 
     async_add_entities(entities)
 
 
 # ---------------------------------------------------------------------------
-# Sensor factories per device type
+# Gyre sensors
 # ---------------------------------------------------------------------------
 
 def _gyre_sensors(coordinator: MaxspectCoordinator, unique_base: str) -> list[SensorEntity]:
@@ -125,37 +109,17 @@ def _gyre_sensors(coordinator: MaxspectCoordinator, unique_base: str) -> list[Se
     ]
 
 
-def _led_sensors(
-    coordinator: MaxspectCoordinator, unique_base: str, device_type: str
-) -> list[SensorEntity]:
-    mode_names = LED_6CH_MODE_NAMES if device_type == DEVICE_TYPE_LED_6CH else LED_8CH_MODE_NAMES
-    n_channels = LED_CHANNEL_COUNT[device_type]
-    sensors: list[SensorEntity] = [MaxspectModeSensor(coordinator, unique_base, mode_names)]
-    for ch in range(1, n_channels + 1):
-        sensors.append(MaxspectChannelSensor(coordinator, unique_base, ch))
-    return sensors
-
-
-def _aquarium_20_sensors(coordinator: MaxspectCoordinator, unique_base: str) -> list[SensorEntity]:
-    return [
-        MaxspectModeSensor(coordinator, unique_base, AQUARIUM_20_MODE_NAMES),
-        MaxspectGenericTempSensor(coordinator, unique_base, "Temperature1", "temperature_1", is_uint16=True),
-        MaxspectGenericTempSensor(coordinator, unique_base, "Temperature2", "temperature_2", is_uint16=True),
-        MaxspectGenericUint8Sensor(coordinator, unique_base, "Level_Pump", "pump_level"),
-        MaxspectGenericUint8Sensor(coordinator, unique_base, "Level_Skimmer", "skimmer_level"),
-    ]
-
-
-def _aquarium_sys_sensors(coordinator: MaxspectCoordinator, unique_base: str) -> list[SensorEntity]:
-    return [
-        MaxspectGenericTempSensor(coordinator, unique_base, "Temp_051", "temperature_1"),
-        MaxspectGenericTempSensor(coordinator, unique_base, "Temp_052", "temperature_2"),
-    ]
-
-
 # ---------------------------------------------------------------------------
 # Sensor entity classes
 # ---------------------------------------------------------------------------
+
+class DescribedSensor(DescribedEntity, SensorEntity):
+    """A sensor of a product."""
+
+    @property
+    def native_value(self) -> Any:
+        return self._read()
+
 
 class MaxspectDatapointSensor(MaxspectReportedEntity, SensorEntity):
     """Read-only access to every scalar and binary Gyre data point."""
@@ -235,6 +199,8 @@ class MaxspectFeedRemainingSensor(MaxspectEntity, SensorEntity):
         # The controller retains the last countdown after resuming.
         if self.coordinator.data.mode != 2:
             return 0
+        if not self.coordinator.countdown_is_of_this_feeding:
+            return None
         return decode_feed_countdown(self.coordinator.data.generic_attrs.get("Countdown_Feed"))
 
     @property
@@ -247,7 +213,7 @@ class MaxspectFeedRemainingSensor(MaxspectEntity, SensorEntity):
 
 
 class MaxspectModeSensor(MaxspectEntity, SensorEntity):
-    """Current operational mode — works for all device types."""
+    """Current operational mode of the pump."""
 
     _attr_translation_key = "mode"
 
@@ -267,93 +233,6 @@ class MaxspectModeSensor(MaxspectEntity, SensorEntity):
             self.coordinator.data.mode,
             f"Unknown ({self.coordinator.data.mode})",
         )
-
-
-class MaxspectChannelSensor(MaxspectEntity, SensorEntity):
-    """LED light channel brightness (0-100 %)."""
-
-    _attr_state_class = SensorStateClass.MEASUREMENT
-    _attr_native_unit_of_measurement = "%"
-
-    def __init__(self, coordinator: MaxspectCoordinator, unique_base: str, channel: int) -> None:
-        super().__init__(coordinator)
-        self._channel = channel
-        self._attr_translation_key = f"channel_{channel}"
-        self._attr_unique_id = f"{unique_base}_channel_{channel}"
-
-    @property
-    def native_value(self) -> int | None:
-        val = self.coordinator.data.generic_attrs.get(f"channel_{self._channel}")
-        if val is None:
-            _LOGGER.debug(
-                "channel_%d not in generic_attrs (keys: %s)",
-                self._channel, list(self.coordinator.data.generic_attrs.keys()),
-            )
-            return None
-        return int(val)
-
-
-class MaxspectGenericTempSensor(MaxspectEntity, SensorEntity):
-    """Temperature sensor seeded from cloud attrs (value / 2.0 = °C)."""
-
-    _attr_device_class = SensorDeviceClass.TEMPERATURE
-    _attr_state_class = SensorStateClass.MEASUREMENT
-    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
-
-    def __init__(
-        self,
-        coordinator: MaxspectCoordinator,
-        unique_base: str,
-        attr: str,
-        translation_key: str,
-        is_uint16: bool = False,
-    ) -> None:
-        super().__init__(coordinator)
-        self._attr = attr
-        self._is_uint16 = is_uint16
-        self._attr_translation_key = translation_key
-        self._attr_unique_id = f"{unique_base}_{translation_key}"
-
-    @property
-    def native_value(self) -> float | None:
-        val = self.coordinator.data.generic_attrs.get(self._attr)
-        if val is None:
-            _LOGGER.debug(
-                "%s not in generic_attrs (keys: %s)",
-                self._attr, list(self.coordinator.data.generic_attrs.keys()),
-            )
-            return None
-        return round(int(val) / 2.0, 1)
-
-
-class MaxspectGenericUint8Sensor(MaxspectEntity, SensorEntity):
-    """Generic integer sensor seeded from cloud attrs."""
-
-    _attr_state_class = SensorStateClass.MEASUREMENT
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-
-    def __init__(
-        self,
-        coordinator: MaxspectCoordinator,
-        unique_base: str,
-        attr: str,
-        translation_key: str,
-    ) -> None:
-        super().__init__(coordinator)
-        self._attr = attr
-        self._attr_translation_key = translation_key
-        self._attr_unique_id = f"{unique_base}_{translation_key}"
-
-    @property
-    def native_value(self) -> int | None:
-        val = self.coordinator.data.generic_attrs.get(self._attr)
-        if val is None:
-            _LOGGER.debug(
-                "%s not in generic_attrs (keys: %s)",
-                self._attr, list(self.coordinator.data.generic_attrs.keys()),
-            )
-            return None
-        return int(val)
 
 
 # ---------------------------------------------------------------------------
@@ -480,7 +359,7 @@ class MaxspectModelSensor(MaxspectEntity, SensorEntity):
 
 
 class MaxspectWashReminderSensor(MaxspectReportedEntity, SensorEntity):
-    """Wash reminder interval (DP 22, days)."""
+    """Days until the pumps need cleaning (DP 22)."""
 
     _key = "Wash"
     _attr_translation_key = "wash_reminder"
@@ -493,8 +372,7 @@ class MaxspectWashReminderSensor(MaxspectReportedEntity, SensorEntity):
 
     @property
     def native_value(self) -> int | None:
-        val = self.coordinator.data.wash_reminder
-        return val if val > 0 else None
+        return None if self.report_missing else self.coordinator.data.wash_reminder
 
 
 # ---------------------------------------------------------------------------

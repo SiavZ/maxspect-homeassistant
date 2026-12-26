@@ -27,7 +27,7 @@ DP 18. The implementation does not gate operations by pump model.
 
 | Action | Byte | Current use |
 |--------|------|-------------|
-| Write | `0x11` | Deliberate Mode-only on/off, feeding, and resume commands |
+| Write | `0x11` | Deliberate writes of Mode (on/off, feeding, resume, run mode) and of these settings: Time_Feed, Model_A, Model_B, Wash, Time, Manual, Auto, Factory_Settings |
 | Read | `0x12` | Timestamp every 3 s; all defined settings every 60 s |
 | Read response | `0x13` | Decoded using the same schema as pushes |
 | Autonomous report | `0x14` | Partial or full controller updates |
@@ -37,9 +37,11 @@ then selected non-boolean values in schema order. There is no separate
 fixed-offset full-status parser. Partial reports preserve previously received
 fields. Valid model identities are initialized independently for A and B.
 
-LAN mode writes require a matching fresh mode-bearing report. On and Exit Feed
-can finish in Manual (`0`), Programming (`1`), or On (`5`). A timestamp-only
-report cannot confirm a command. Cloud control is a fallback on LAN failure;
+A LAN mode write is confirmed by a report with the matching mode. If the pump
+already reported that mode on this connection, any traffic after the write is
+enough, because the pump does not repeat it. Otherwise a timestamp-only report
+cannot confirm a command. On and Exit Feed can finish in Manual (`0`),
+Programming (`1`), or On (`5`). Cloud control is a fallback on LAN failure;
 healthy Gyre LAN status does not cause routine cloud reads.
 
 The remaining sections preserve historical captures. Examples labeling
@@ -525,7 +527,9 @@ The product defines **47 data points** (IDs 0–46) across three types:
 > **\* Model_A/Model_B caching**: These writable DPs select the pump profiles
 > (0=XF330CE, 1=XF350CE). The integration currently freezes its cached values
 > after the first read using `MaxspectDeviceState._model_initialized` in
-> `api.py`. This protects only the cached Home Assistant values: it neither
+> `api.py`. A model chosen in Home Assistant is the exception: it is accepted
+> when the pump reports it (`expect_models`). The freeze protects only the
+> cached Home Assistant values: it neither
 > prevents controller-side changes nor stops outgoing LAN queries. It can
 > also conceal a real profile change or preserve an incorrectly parsed initial
 > value. See §10.4.
@@ -761,7 +765,8 @@ offline:
 
 **Current implementation:** Corrected `0x12` reads, `0x13` responses and all
 47 schema fields are supported alongside pushes and heartbeats. Confirmed
-Mode-only LAN writes are the default, with cloud fallback. Model values
+LAN writes of the mode and of settings are the default, with cloud fallback.
+`Time` and `Factory_Settings` are only sent, not confirmed. Model values
 outside `0/1` are logged and ignored; valid reports differing from the
 initialized cache are logged. The source fixes and broader features were
 ported from PR #22 while retaining these validation safeguards.
@@ -827,9 +832,9 @@ async_step_manual_device()  → IP + device type dropdown + optional name
 | 0x0093 status request | ✅ Confirmed useless | Only echoes request ID via 0x0094 |
 | Legacy nominal read (0x11) | ⚠️ Unsafe write | Reversed opcode caused malformed writes; never use these as reads |
 | 0x0090 read (0x12) | Implemented/tested offline | Corrected periodic reads; only defined schema bits selected |
-| 0x0090 state notify poll | Implemented | Every 3 s; timestamp alone does not confirm a mode command |
+| 0x0090 state notify poll | Implemented | Every 3 s; a timestamp-only report confirms a mode command only when the pump already reported that mode on this connection |
 | Full settings read | Implemented | Every 60 s; partial responses do not guarantee a fresh schedule |
-| LAN Mode write (0x11) | Confirmed-report protocol | Mode-only frames; feeding/resume hardware verification reported in PR #22 |
+| LAN write (0x11) | Confirmed-report protocol | Mode and settings; feeding/resume hardware verification reported in PR #22 |
 | Power ON/OFF via app | ✅ Observed | Mode=5=ON, Mode=3=OFF (from APK product definition) |
 | MinSpeed / MaxSpeed write | ❌ Not tested | App sends via Manual data point (ID 35, 62B binary) |
 | Mode selection write | ⚠️ Partially | Mode values: 0=waterflow, 1=programming, 2=feed, 3=off, 4=exit_feed, 5=on |

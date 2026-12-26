@@ -99,7 +99,7 @@ class TestGyrePowerSwitch:
         await setup_integration(hass, gyre_config_entry)
 
         # Simulate the cloud write succeeding and state being updated
-        async def _set_mode_side_effect(mode, did=None):
+        async def _set_mode_side_effect(mode, did=None, check=None):
             mock_maxspect_client.state.mode = mode
             mock_maxspect_client.state.is_on = mode != MODE_OFF
 
@@ -133,7 +133,7 @@ class TestGyrePowerSwitch:
 
         await setup_integration(hass, gyre_config_entry)
 
-        async def _set_mode_side_effect(mode, did=None):
+        async def _set_mode_side_effect(mode, did=None, check=None):
             mock_maxspect_client.state.mode = mode
             mock_maxspect_client.state.is_on = mode != MODE_OFF
 
@@ -163,7 +163,7 @@ class TestGyrePowerSwitch:
         """Rapid off → on sequence both go through cloud API."""
         await setup_integration(hass, gyre_config_entry)
 
-        async def _set_mode_side_effect(mode, did=None):
+        async def _set_mode_side_effect(mode, did=None, check=None):
             mock_maxspect_client.state.mode = mode
             mock_maxspect_client.state.is_on = mode != MODE_OFF
 

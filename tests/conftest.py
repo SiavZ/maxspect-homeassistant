@@ -184,6 +184,8 @@ def mock_lan_client() -> MagicMock:
     client.async_validate_connection = AsyncMock()
     client.async_request_status = AsyncMock(return_value=client.state)
     client.async_set_mode = AsyncMock()
+    client.async_write_attrs = AsyncMock()
+    client.turning_off = False
     client.set_update_callback = MagicMock()
     return client
 
@@ -197,14 +199,12 @@ def mock_cloud_client() -> AsyncMock:
     """Return a mock GizwitsCloudClient that never makes HTTP requests."""
     cloud = AsyncMock()
     cloud.did = "test-did-001"
-    cloud.product_key = GIZWITS_PRODUCT_KEY
-    cloud.device_name = "My Gyre"
     cloud.async_login = AsyncMock()
     cloud.async_set_mode = AsyncMock()
-    cloud.async_set_attr = AsyncMock()
+    cloud.async_set_attrs = AsyncMock()
+    cloud.async_is_online = AsyncMock(return_value=True)
     cloud.async_close = AsyncMock()
     cloud.async_discover_device = AsyncMock(return_value="test-did-001")
-    cloud.async_validate = AsyncMock(return_value="test-did-001")
     cloud.async_get_device_status = AsyncMock(
         return_value={"attr": GYRE_CLOUD_ATTRS_ON}
     )
