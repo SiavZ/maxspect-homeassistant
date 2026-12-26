@@ -608,6 +608,16 @@ async def test_refused_request_at_the_old_report_does_not_drop_the_end_of_a_new_
     assert await tank.poll(900, left=0) == ["end"]
 
 
+@pytest.mark.parametrize("refused", [False, True])
+async def test_feeding_counts_as_seen_only_if_the_last_request_went_out(tank, refused) -> None:
+    """Through the coordinator: a refused last request must not mark the feeding as seen."""
+    if refused:
+        _refuse_countdown(tank)
+    assert await tank.poll(780, Mode_Run=3, left=80) == ["ask"]
+    attrs = tank.entry.runtime_data.attrs
+    assert attrs["_feeding_last_ask"] is True and bool(attrs.get("_feeding_seen")) is not refused
+
+
 async def test_home_assistant_error_starts_refusal_time(tank) -> None:
     tank.cloud.async_set_attrs.side_effect = HomeAssistantError("Request failed")
     assert await tank.poll(Mode_Run=3, left=870) == ["ask"]
