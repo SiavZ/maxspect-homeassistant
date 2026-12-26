@@ -890,8 +890,8 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
 
     @property
     def countdown_is_of_this_feeding(self) -> bool:
-        """In a feeding started here only a countdown that the pump told during it: the cloud can have an older one."""
-        return not self._memory.get("_feeding_until") or "Countdown_Feed" in self._pushed_at
+        """Require LAN status and, while our timer runs, a countdown reported since the command. It may still be old."""
+        return self.client.lan_status_available and (not self._memory.get("_feeding_until") or "Countdown_Feed" in self._pushed_at)
 
     def current_program_entry(self) -> dict | None:
         state = self.client.state

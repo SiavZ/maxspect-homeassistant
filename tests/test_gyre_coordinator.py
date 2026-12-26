@@ -1439,7 +1439,32 @@ async def test_old_countdown_in_the_cloud_does_not_end_a_feeding_early(freezer, 
     freezer.tick(100)
     cloud["attr"]["Countdown_Feed"] = "000314"
     await coordinator.async_seed_from_cloud(fallback=True)
+    assert shown.native_value is None
+
+
+@pytest.mark.parametrize("countdown", ["000314", "000e1e"], ids=["old", "right"])
+async def test_phone_feeding_without_lan_hides_even_a_right_cloud_countdown(freezer, coordinator, lan, countdown):
+    """The phone started a 15 minute feeding 30 seconds ago. The cloud may still have the previous countdown."""
+    coordinator.client._connected = False
+    freezer.tick(30)
+    coordinator.cloud.async_get_device_status.return_value = {"age": 0, "attr": {
+        "Mode": 2, "Time_Feed": 15, "Countdown_Feed": countdown,
+    }}
+    await coordinator.async_seed_from_cloud(fallback=True)
+    assert coordinator.data.mode == 2
+    assert coordinator.data.generic_attrs["Countdown_Feed"] == countdown
+    assert MaxspectFeedRemainingSensor(coordinator, "pump").native_value is None
+
+
+async def test_refresh_with_lan_can_show_an_old_countdown_until_the_pump_reports_one(coordinator, lan):
+    shown = MaxspectFeedRemainingSensor(coordinator, "pump")
+    coordinator.client._process_push(MODE_1[:-1] + b"\2")
+    coordinator.cloud.async_get_device_status.return_value = {"age": 1, "attr": {"Mode": 2, "Countdown_Feed": "000314"}}
+    await coordinator.async_seed_from_cloud()
+    assert coordinator.client.lan_status_available
     assert shown.native_value == 200
+    coordinator.client._process_push(bytes.fromhex("14002000000000" "000e1e"))
+    assert shown.native_value == 870
 
 
 async def test_end_of_a_feeding_in_the_cloud_counts_after_the_pump_told_a_countdown(freezer, coordinator, lan):

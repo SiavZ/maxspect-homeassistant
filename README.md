@@ -241,8 +241,8 @@ entity remains hidden when new reports arrive.
 **Feeding time remaining** decodes `Countdown_Feed` as three bytes: hours,
 minutes, seconds. It reports seconds with a readable `remaining_hms` attribute,
 and returns zero after leaving Feed mode so an old countdown is not displayed.
-In a feeding started from Home Assistant it stays unknown until the pump tells a
-countdown over the LAN (see *Good to know*).
+During feeding it needs recent LAN status. Even then it may show the time of
+an earlier feeding (see *Good to know*).
 `Time_Feed` is minutes. Firmware is formatted as in Syna-G (`36` → `3.6`), and
 serial-number bytes are ASCII. Optional MAC and app-confirmed firmware fields
 populate device information; the firmware fallback is labeled as user-confirmed
@@ -378,17 +378,22 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
   that, press *Resume pumps*. Do the same if Home Assistant was restarted during
   a feeding while it could not reach the pump: it may not end that feeding. If it
   shows the pump as off, turn the pump on instead.
-- **Feeding while the LAN connection to the Gyre is lost.** In a feeding started
-  from Home Assistant, *Feeding time remaining* shows only a countdown that the
-  pump tells over the LAN during it. Without one it shows unknown, because the
-  countdown in the cloud can be the one of an earlier feeding. In a feeding
-  started on the phone, or one that Home Assistant no longer ends itself, it
-  can show the countdown in the cloud, or the last one that the pump told,
-  until the pump tells a new one over the LAN. Either can be an old one that
-  stands still: look in the app. The end: if the
-  pump told its countdown over the LAN during this feeding, the planned end
-  stays. If it told none, the feeding ends 15 seconds after its set duration,
-  or by the countdown in the cloud once that changes.
+- **Feeding time remaining on the Gyre.** During feeding the sensor reads
+  *unknown* when Home Assistant has no recent LAN status, even if the cloud
+  has the right time. A value already on screen can stay until the next update.
+  While Home Assistant times a feeding it also waits for a countdown from the
+  pump after the start command.
+  With the LAN up, the display can freeze on an earlier feeding's time.
+  In tests with a model pump it showed for 240 seconds after a refresh and
+  273 seconds on a new connection. With *Use confirmed LAN control* off, the
+  pump answered a read before the start reached it through the cloud. The old
+  time showed for 59 seconds, or 912 seconds when the pump left the countdown
+  out while feeding. After a stop and a new start on the phone during a short
+  LAN outage it showed for 700 to 714 seconds. Check the feeding in the app.
+  If Home Assistant started the feeding and then loses the LAN, it keeps
+  the planned end if the pump already reported a countdown. Otherwise it
+  uses the set duration plus 15 seconds, or the countdown in the cloud
+  once that changes.
 - **Clock of Home Assistant set during a feeding, or its computer asleep.**
   After either, look whether the pumps run again when the feeding should be
   over. To end a feeding yourself, press *Resume pumps*, or set the run mode of

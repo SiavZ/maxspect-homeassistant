@@ -396,7 +396,7 @@ Four details of that rule:
 feeding. For a feeding started here (`_feeding_until` is set):
 
 - The start forgets when the pump last told a countdown (`_pushed_at`), for a start over the LAN and through the
-  cloud alike. So "the pump told a countdown" always means: since that start.
+  cloud alike. A report since the command can still predate the actual start on the pump.
 - If the pump told one, the cloud's countdown and feeding duration are not taken: both can be old. That holds for a
   refresh with the LAN up as well, so the cloud does not fill in a duration that the pump left out of its own
   report, until the feeding is over. When the LAN gives no status and a poll uses the cloud, the shown countdown is
@@ -406,11 +406,16 @@ feeding. For a feeding started here (`_feeding_until` is set):
 - The start empties `_countdown_before`. The first countdown that comes is only noted, because it can be an old one.
   Only a changed one sets the end. It is the same after a restart: `async_load_settings` drops the stored value.
 
-A feeding that only the cloud reports follows the cloud's countdown. The sensor shows that countdown too until the
-pump tells its own over the LAN: while the LAN is away, after it is back, and after a refresh. It is the same after
-the timer of a feeding started here was dropped. It can be an old one that stands still. If the pump told a
-countdown over the LAN clearly later than the cloud's copy, that one stays on the sensor instead and stands still
-as well.
+During feeding, `countdown_is_of_this_feeding` also requires `lan_status_available` on each sensor read.
+The connection must be open, with a reported mode and traffic in the last 60 seconds. Without that status even
+a correct cloud countdown reads as unknown. Losing the connection need not immediately update the displayed state.
+
+Without a stored end (for example after a phone start or a dropped timer), a refresh or a new connection can
+show the old cloud countdown once LAN status is available. The pump's last report can also stand still.
+Even with a stored end, a read before a cloud start reaches the pump can put the old countdown back into
+`_pushed_at`. A stop and another start on the phone during a LAN outage can leave the earlier report in place.
+See "Feeding time remaining on the Gyre" in README.md for measured examples. The sensor check does not
+decide when to resume the pumps.
 
 **Unload during a request.** `async_shutdown` does not wait for `async_refresh_program` or for an update asked for
 by hand (`homeassistant.update_entity`). Both can open a new connection. So both close the connection themselves at
