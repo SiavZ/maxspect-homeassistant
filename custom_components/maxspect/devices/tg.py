@@ -130,6 +130,7 @@ def _end_or_ask(attrs: Attrs) -> Changes:
     """
     seen, over = attrs.get("_feeding_seen"), _feeding_is_over(attrs)
     left = _seconds("Countdown_Feed", _FEEDING)(attrs)
+    # A phone restart can change the duration while the cloud still shows the previous countdown.
     # Still the countdown from before: the tank left the last request unanswered, or nobody asked yet.
     silent = left is None or _countdown(attrs) == attrs.get("_countdown_before")
     if over and (left is not None and left <= 60 or silent and attrs.get("_feeding_last_ask")):
@@ -149,8 +150,8 @@ def _end_or_ask(attrs: Attrs) -> Changes:
         noted["_countdown_before"] = _countdown(attrs)
     noted = {name: value for name, value in noted.items() if attrs.get(name) != value}
     ask = {"Countdown_Feed": _ASK_TIME}
-    # Noted before the last request: if the cloud never takes it, the feeding must end all the same. Any other
-    # request counts only when it went out: the tank cannot answer what it did not get.
+    # Remember the last request before sending it so that even a refusal lets us try Normal next time.
+    # Other requests count only on success. A timeout alone tells us nothing about delivery.
     return [noted, ask] if last and noted else ask | noted
 
 

@@ -428,13 +428,14 @@ def test_end_of_feeding_is_forgotten_after_it_passed(at) -> None:
 class Tank:
     """The real coordinator with a cloud and a tank of a few lines. Seconds count from the start of the test."""
 
-    def __init__(self, hass, cloud, freezer) -> None:
+    def __init__(self, hass, cloud, freezer, clock_sync) -> None:
         self.hass, self.cloud, self.freezer = hass, cloud, freezer
         self.report = {"Mode_Run": 0, "Manual_Feed": FEED.hex(), "Countdown_Feed": "00000000"}
         cloud.async_get_device_status.side_effect = lambda did: {"attr": dict(self.report)}
         data = {key: value for key, value in GYRE_CONFIG_DATA.items() if key not in ("host", "port")}
         self.entry = MockConfigEntry(
-            domain=DOMAIN, data=data | {CONF_CLOUD_PRODUCT_KEY: TG_KEY}, options={"clock_sync": False}, unique_id="tank"
+            domain=DOMAIN, data=data | {CONF_CLOUD_PRODUCT_KEY: TG_KEY},
+            options={"clock_sync": clock_sync}, unique_id="tank",
         )
 
     async def select(self, option: str) -> None:
@@ -459,9 +460,9 @@ class Tank:
 
 
 @pytest.fixture
-async def tank(hass, mock_gizwits_cloud, freezer):
+async def tank(hass, mock_gizwits_cloud, freezer, request):
     """A tank with a feeding of 15 minutes that was started from here just now."""
-    tank = Tank(hass, mock_gizwits_cloud, freezer)
+    tank = Tank(hass, mock_gizwits_cloud, freezer, getattr(request, "param", False))
     with patch.dict("custom_components.maxspect.coordinator.PRODUCTS", {DEVICE_TYPE_AQUARIUM_SYS: PRODUCT}):
         await setup_integration(hass, tank.entry)
         await tank.select("Feeding")
@@ -582,15 +583,182 @@ async def test_request_that_did_not_go_out_does_not_count_as_unanswered(tank) ->
     assert await tank.poll(left=20760) == ["ask"]
 
 
-async def test_countdown_runs_on_while_every_request_fails(tank) -> None:
-    """The tank answered, and from then on the cloud refuses every request: the pumps must not stay stopped."""
-    await _longer_from_the_phone(tank)
-
+def _refuse_countdown(tank) -> None:
     async def _send(attrs, did) -> None:
         if "Countdown_Feed" in attrs:
             raise GizwitsCloudError("The cloud refused the request")
 
     tank.cloud.async_set_attrs.side_effect = _send
+
+
+async def test_refusal_counts_from_the_first_failed_request(tank) -> None:
+    await _longer_from_the_phone(tank)
+    _refuse_countdown(tank)
+    assert await tank.poll(left=600) == ["ask"]
+    for _ in range(17):  # After 510 seconds the last request goes out with 90 seconds left
+        assert await tank.poll() == ["ask"]
+    assert await tank.poll() == ["end"]
+
+
+async def test_refusal_continues_while_the_tank_is_offline(tank) -> None:
+    await _longer_from_the_phone(tank)
+    _refuse_countdown(tank)
+    assert await tank.poll(left=600) == ["ask"]
+    tank.cloud.async_is_online.return_value = False
+    for _ in range(10):
+        assert await tank.poll() == []
+    tank.cloud.async_is_online.return_value = True
+    for _ in range(7):
+        assert await tank.poll() == ["ask"]
+    assert await tank.poll() == ["end"]
+
+
+@pytest.mark.parametrize("tank", [True], indirect=True)
+async def test_failed_clock_sync_starts_a_refusal(tank) -> None:
+    await _longer_from_the_phone(tank)
+    tank.entry.runtime_data._clock_due = None
+    tank.cloud.async_set_attrs.side_effect = GizwitsCloudError("busy")
+    [sync] = await tank.poll(left=600)
+    assert "Time" in sync
+    _refuse_countdown(tank)
+    assert await tank.poll(510) == ["ask"]
+    assert await tank.poll() == ["end"]
+
+
+@pytest.mark.parametrize("tank", [True], indirect=True)
+async def test_time_spent_setting_the_clock_counts_during_a_refusal(tank) -> None:
+    await _longer_from_the_phone(tank)
+    _refuse_countdown(tank)
+    assert await tank.poll(left=600) == ["ask"]
+
+    async def _send(attrs, did) -> None:
+        if "Time" in attrs:
+            tank.freezer.tick(10)
+        elif "Countdown_Feed" in attrs:
+            raise GizwitsCloudError("busy")
+
+    tank.cloud.async_set_attrs.side_effect = _send
+    tank.entry.runtime_data._clock_due = None
+    sync, ask = await tank.poll(500)
+    assert "Time" in sync and ask == "ask"
+    assert await tank.poll() == ["end"]
+
+
+def _duration(units=12):
+    return bytes([20, units, *FEED[2:]]).hex()
+
+
+async def test_hour_on_phone_ends_57_minutes_early_after_two_refusals(tank) -> None:
+    assert await tank.poll(750, Mode_Run=3, left=150) == ["ask"]
+    # At 780 the phone starts an hour. Only the new setting reaches the cloud.
+    hour = find("feeding_duration").write(NORMAL, "60 min")["Manual_Feed"]
+    assert await tank.poll(30, left=120, Manual_Feed=hour.hex()) == ["ask"]
+    _refuse_countdown(tank)
+    assert await tank.poll(120) == ["ask"]  # 900, first refusal
+    assert await tank.poll() == ["ask"]  # 930, second refusal with 90 seconds left by the estimate
+    assert await tank.poll() == ["end"]  # 960, three minutes into the hour
+
+
+async def test_same_duration_during_a_refusal_cannot_be_told_apart(tank) -> None:
+    assert await tank.poll(600, left=300, Mode_Run=3) == ["ask"]
+    _refuse_countdown(tank)
+    assert await tank.poll() == ["ask"]
+    # Stop and start another 15 minutes on the phone at 800 seconds, between polls.
+    assert await tank.poll(320) == ["ask"]
+    assert await tank.poll() == ["end"]  # 720 seconds too soon
+
+
+async def test_stale_normal_allows_edit_without_extending_the_feeding(tank) -> None:
+    tank.cloud.async_get_device_status.side_effect = lambda did: {"attr": dict(tank.report), "age": 0}
+    assert await tank.poll(Mode_Run=0) == []
+    await tank.entry.runtime_data.async_write(lambda a: find("feeding_duration").write(a, "360 min"))
+    # The setting takes two more polls to show up after the hold expires.
+    assert await tank.poll(Mode_Run=3) == ["ask"]
+    _refuse_countdown(tank)
+    assert await tank.poll() == ["ask"]
+    for _ in range(28):
+        assert await tank.poll(Mode_Run=3, Manual_Feed=_duration(72)) == ["ask"]
+    assert await tank.poll() == ["end"]
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+async def test_reload_during_refusal_cannot_infer_a_phone_start(hass, tank, legacy) -> None:
+    tank.cloud.async_get_device_status.side_effect = lambda did: {"attr": dict(tank.report), "age": 0}
+    assert await tank.poll(720, Mode_Run=3, left=0) == ["ask"]
+    _refuse_countdown(tank)
+    saved = dict(tank.entry.runtime_data._memory)
+    if legacy:
+        del saved["_feeding_seconds"]
+    with patch("custom_components.maxspect.coordinator.Store.async_load", return_value={"memory": saved}):
+        await hass.config_entries.async_reload(tank.entry.entry_id)
+    for _ in range(7):
+        assert await tank.poll(Manual_Feed=FEED.hex() if legacy else _duration()) == ["ask"]
+    assert await tank.poll() == ["end"]
+
+
+async def test_one_microsecond_in_first_report_after_sleep(tank) -> None:
+    _refuse_countdown(tank)
+    assert await tank.poll(30, Mode_Run=3) == ["ask"]
+
+    async def sync():
+        tank.freezer.tick(timedelta(microseconds=1))
+
+    with patch.object(tank.entry.runtime_data, "_async_sync_clock", sync):
+        assert await tank.poll(3700, left=0, Manual_Feed=_duration()) == ["end"]
+
+
+async def test_first_duration_seen_after_sleep_does_not_delay_zero(tank) -> None:
+    """The first request timed out. While asleep the tank fed for five minutes and reached zero."""
+    _refuse_countdown(tank)
+    assert await tank.poll(15, Mode_Run=3) == ["ask"]
+    shorter = find("feeding_duration").write(NORMAL, "5 min")["Manual_Feed"]
+    tank.cloud.async_set_attrs.side_effect = None
+    assert await tank.poll(1287, left=0, Manual_Feed=shorter.hex()) == ["end"]
+
+
+async def test_late_duration_report_leaves_time_for_the_last_request(tank) -> None:
+    """A long gap loses evidence. A changed setting cannot cancel the last-request mark."""
+    assert await tank.poll(100, Mode_Run=3, left=800) == ["ask"]
+    _refuse_countdown(tank)
+    assert await tank.poll(33, left=770) == ["ask"]
+    hour = find("feeding_duration").write(NORMAL, "60 min")["Manual_Feed"]
+    assert await tank.poll(664, Manual_Feed=hour.hex()) == ["ask"]
+    assert await tank.poll(3496) == ["ask"]  # the old countdown has run out during the refusal
+    assert await tank.poll(33) == ["end"]
+
+
+@pytest.mark.parametrize("fault", ["read", "offline", "normal"])
+async def test_last_poll_outage_until_normal_is_accepted_and_confirmed(tank, fault) -> None:
+    await _longer_from_the_phone(tank)
+    assert await tank.poll(left=65) == ["ask"]
+    status = tank.cloud.async_get_device_status.side_effect
+    accepted = []
+
+    async def send(attrs, did):
+        if fault == "normal":
+            raise GizwitsCloudError("busy")
+        accepted.append(attrs)
+
+    tank.cloud.async_set_attrs.side_effect = send
+    if fault == "read":
+        tank.cloud.async_get_device_status.side_effect = GizwitsCloudError("busy")
+    if fault == "offline":
+        tank.cloud.async_is_online.return_value = False
+    for _ in range(4):
+        assert await tank.poll(left=35) == (["end"] if fault == "normal" else [])
+        assert tank.end_is_stored and not accepted
+    fault = None
+    tank.cloud.async_get_device_status.side_effect = status
+    tank.cloud.async_is_online.return_value = True
+    assert await tank.poll() == ["end"]
+    assert accepted == [{"Mode_Run": 0}] and tank.end_is_stored
+    assert await tank.poll(Mode_Run=0) == [] and not tank.end_is_stored
+
+
+async def test_countdown_runs_on_while_every_request_fails(tank) -> None:
+    """The tank answered, and from then on the cloud refuses countdown requests but accepts Normal."""
+    await _longer_from_the_phone(tank)
+    _refuse_countdown(tank)
     assert await tank.poll(left=20880) == ["ask"]
     assert await tank.poll(20790) == ["ask"]
     assert await tank.poll() == ["end"]
@@ -600,7 +768,7 @@ async def test_countdown_runs_on_while_every_request_fails(tank) -> None:
 
 
 async def test_longer_feeding_during_refused_requests_is_ended_early(tank) -> None:
-    """The price: with every request refused, nobody tells that a longer feeding was started on the phone."""
+    """The cloud still shows the old duration and countdown, so the phone start goes unseen."""
     assert await tank.poll(10, left=890, Mode_Run=3) == ["ask"]
     assert await tank.poll(600, left=290) == ["ask"]
     tank.cloud.async_set_attrs.side_effect = GizwitsCloudError("busy")

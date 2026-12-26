@@ -364,8 +364,8 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
   If you run a schedule without the app, press that button after a change to or
   from summer time, or let an automation press it once a day.
 - **Feeding.** Home Assistant ends a feeding that it started: on the Gyre 15
-  seconds after its countdown, on the Aquarium system with the first poll that
-  comes 45 seconds or more after its duration, or one poll later if the tank
+  seconds after its countdown, on the Aquarium system usually with the first poll that
+  comes 45 seconds or more after its duration, or up to two polls later if the tank
   does not answer. The Aquarium system therefore
   needs "Enable polling for updates" switched on. After a feeding of the
   Aquarium system that was started in Home Assistant, start one on the phone
@@ -400,16 +400,23 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
     the start of that feeding: from then on the tank's own countdown decides.
     Set forward, the countdown decides from the first poll at which the clock
     is 45 seconds or more past the planned end. When the countdown decides, the
-    feeding usually ends up to a minute early. It can end much earlier, for
-    example when the tank leaves two requests of Home Assistant in a row
-    unanswered, or when you start a longer feeding on the phone while the cloud
-    refuses the requests of Home Assistant. The pumps then start. It can also
-    end up to a minute after the countdown, when Home Assistant cannot reach
-    the cloud just before the end. Set forward past the end in the first half
-    minute of a feeding, before the tank showed it, Home Assistant can end that
-    feeding right after its start, or, if the cloud is slow, not at all. A
-    sleep only delays the end: it comes with one of the first three polls after
-    the computer wakes.
+    feeding usually ends up to a minute early.
+    If you start another feeding on the phone while Home Assistant still
+    remembers the old one, the pumps can start much sooner. For example,
+    if the tank declines two countdown requests in a row, Home Assistant
+    can end a one-hour phone feeding **57 minutes early**. This can happen
+    even if the new duration shows up. A feeding of the same or a shorter
+    length can also end early.
+    Sleep, a reload or a restart during a refusal can delay the end.
+    Check the pumps after the computer wakes.
+    If Home Assistant cannot reach the cloud or the cloud answers slowly,
+    the feeding can end late. If an outage starts at the last poll,
+    **the pumps stay stopped until contact returns and the tank accepts
+    *Normal*.** This can happen if the tank goes offline, Home Assistant
+    cannot read its status or the cloud refuses all commands.
+    If the clock jumps past the end in the first half minute, before the
+    tank showed the feeding, Home Assistant can end it right after its start
+    or, if the cloud is slow, miss it altogether.
   - Gyre: the countdown that the pump tells over the LAN keeps correcting the
     planned end while it has time left. In between, and without the LAN, Home
     Assistant goes by its own clock. A clock set back, or a sleep, can end the
