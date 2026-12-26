@@ -389,6 +389,8 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
   While Home Assistant times a feeding it also waits for a countdown from the
   pump after the start command.
   With the LAN up, the display can freeze on an earlier feeding's time.
+  This can also happen if Home Assistant restarts during a feeding that
+  you started on the phone.
   In tests with a model pump it showed for 240 seconds after a refresh and
   273 seconds on a new connection. With *Use confirmed LAN control* off, the
   pump answered a read before the start reached it through the cloud. The old
@@ -412,12 +414,22 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
     feeding usually ends up to a minute early.
     If you start another feeding on the phone while Home Assistant still
     remembers the old one, you can lose almost the whole feeding. In two
-    simulations the tank declined two countdown requests in a row. Home
-    Assistant ended a one-hour phone feeding **57 minutes early** in one
-    case and **59 minutes 30 seconds early** in the other. The new duration
-    showed up in both cases. A feeding of the same or a shorter length can
-    also end early.
-    Sleep, a reload or a restart during a refusal can delay the end.
+    simulations the cloud kept showing two minutes left for at least two
+    minutes. Then the cloud refused two countdown requests in a row.
+    Neither request reached the tank. Home Assistant saw the new duration
+    both times but ended one phone feeding **57 minutes early** and the
+    other **59 minutes 30 seconds early**. Both were set for an hour.
+    In a separate simulation with the tank answering all other requests,
+    the second feeding ended **59 minutes 29 seconds early** even with
+    the previous version (`76e8ed1`). A feeding of the same or a shorter
+    length can also end early.
+    While the computer sleeps, Home Assistant cannot restart the pumps.
+    In one simulation it slept for an hour starting 50 seconds before
+    a one-hour phone feeding was due to end. The pumps restarted 3,579
+    seconds late even though the cloud refused no requests. With the
+    previous version (`76e8ed1`) they restarted 51 seconds early.
+    Reloading the integration or restarting Home Assistant while the
+    cloud refuses requests can also delay the end.
     Check the pumps after the computer wakes.
     If Home Assistant cannot reach the cloud or the cloud answers slowly,
     the feeding can end late. If an outage starts at the last poll,

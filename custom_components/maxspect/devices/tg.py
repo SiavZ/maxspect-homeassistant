@@ -150,6 +150,9 @@ def _end_or_ask(attrs: Attrs) -> Changes:
         noted["_countdown_before"] = _countdown(attrs)
     noted = {name: value for name, value in noted.items() if attrs.get(name) != value}
     ask = {"Countdown_Feed": _ASK_TIME}
+    if last and noted.pop("_feeding_seen", None):
+        # Only with a request that went out: this can still be the report of the feeding before this one.
+        ask["_feeding_seen"] = True
     # Remember the last request before sending it so that even a refusal lets us try Normal next time.
     # Other requests count only on success. A timeout alone tells us nothing about delivery.
     return [noted, ask] if last and noted else ask | noted

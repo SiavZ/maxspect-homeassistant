@@ -135,7 +135,7 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         self._program_refresh_lock = asyncio.Lock()
         self._control_lock = asyncio.Lock()
         self._writes = 0
-        self._refused_since: float | None = None  # from then on no request of a poll went out
+        self._refused_since: float | None = None  # first failed poll request since the last success
         self._reported_at: dict[str, tuple[Any, float]] = {}  # each value of the cloud, and when a poll first found it
         self._local_pending_mode: int | None = None
         self._program_generation = 0
