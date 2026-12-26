@@ -277,36 +277,59 @@ default: it would overwrite settings on the device. The user sees the text, and 
 more time is left than the feeding lasts: then the clock of Home Assistant was set back. That second rule counts only
 once the tank showed the feeding (`_feeding_seen`): before that the tank has no countdown of it, and its start can
 still be on the way. From the first poll that finds a feeding over while the tank still feeds, the tank's countdown
-decides. A poll that then asks for a new countdown also sets the stored end to 1: over stays over, also when the clock
-catches up with the old end. A poll that sends Normal at once stores nothing: if that Normal gets lost after a clock
+decides. A poll that then asks for a new countdown sets the stored end to 1 if the request
+succeeds or is the last one: over stays over, also when the clock
+catches up with the old end. A poll that sends Normal at once keeps the old end: if that Normal gets lost after a clock
 set back, and the clock is past the start again at the next poll, the feeding counts as running and ends late by the
 step. The clock is compared at the polls, not when it is set. A step back is noticed only if a poll after the tank
 showed the feeding finds the clock before the start. Otherwise the feeding ends that much later: after a step smaller
 than the time the feeding has run, and after a larger one when the clock is past the start again at that poll. A
-feeding stored by an older version has no length; 6 hours, the longest feeding, is used for it.
-Once the tank's countdown decides, `_poll` sends Normal when the last countdown in the cloud is 90 s or less, when it
-cannot be read (`_seconds` gives `None`), or when it has the same bytes as `_countdown_before`. Otherwise it asks the
-tank for a new one and puts the bytes it read into `_countdown_before`. `_async_request` stores them only after the
-request went out. The start sets `_countdown_before` to the countdown that was known then, so at the first of these
-polls the comparison is with a value from before the feeding. While each poll finds the tank's answer to the request
-of the poll before, the feeding ends, but for the cases below, about half a minute to a minute early when the tank
-answers within a few seconds, and up to about 90 s early when its answer takes long or when one more read comes after
-that answer and before the next poll (polls every 30 s).
-Things to know before changing `_poll`. From the second of these polls on, a request that the tank leaves unanswered
-ends the feeding at the next poll ("still the value from before"), however much time is left. One more read before the
-tank has answered (`homeassistant.update_entity`, a reload) is such a poll too. At the first of these polls, a new
-countdown that happens to have the bytes from before the start ends the feeding as well. The Normal that `_poll` sends
-stores nothing: the end is dropped only at a poll that shows another mode, so that a Normal that got lost is sent
-again. A Normal that is selected in Home Assistant does not drop it either, and `_async_poll_cloud` leaves out
-`product.poll` at a poll during which a write of `async_write` ended, and at one whose clock sync failed. A clock sync
-that works is no such write. So the entity can show Normal while the end is still stored. A feeding that is started on
-the phone before the end is dropped is taken for the own one. If the old end has passed, it is ended at once, because
-the cloud still has the old countdown. And while the tank does not show the feeding, `gone` also takes `over`: a clock
-set past the end before the first report drops the stored end at that report, and a start that shows up after it is
-never ended from here. Taking `over` out of `gone` would end such a feeding at the first or second poll that shows it,
-if no two polls showed the old mode before: cut short in place of never ended. A first report that already shows the
-feeding ends it at that poll, because the countdown is still the one noted at the start.
-`test_end_of_feeding_is_forgotten_after_it_passed` has the one assertion that then changes.
+feeding stored without a length uses 6 hours for the clock comparison.
+Once the tank's countdown decides, `_end_or_ask` sends Normal in two cases: the last countdown in the cloud is 60 s or
+less, or the tank is silent and `_feeding_last_ask` is set. While countdown requests fail, the last countdown runs on (see
+below). The tank counts as silent when its countdown cannot be read (`_seconds` gives `None`) or has the same bytes as
+`_countdown_before`. This starts with the value from before the feeding. A fresh countdown replaces it when
+the feeding is over or the request is marked as the last one. The order of writes matters here (see below).
+
+`_feeding_last_ask` says that the next silence ends the feeding once its time is over. Mark a request as
+the last one if the tank is silent and the feeding has been seen before or is already over. Also mark it
+for a fresh countdown with at most 90 s left by the estimate below. An accepted request with more than
+90 s left on a fresh countdown clears the mark. Silence can count before the end. A tank that never
+answered normally gets Normal at the first poll after the 45 s allowance. A tank that answered and
+then fell silent can take two more polls.
+
+Things to know before changing `_poll`.
+
+- **The order of the calls matters.** `_async_request` stores the `_` values of a call only after that call went out.
+  So `_poll` returns a list when the next silence is the last one: first what to remember, then the request. If the
+  flag were stored with the request, a cloud that refuses every request for the countdown could keep the pumps stopped
+  for good. While the flag is not set, a request that failed is not counted: a timeout leaves delivery uncertain.
+- **Countdown requests can fail while Normal still works.** The coordinator counts from the first failed poll
+  request, including a failed clock sync. A successful clock sync or a poll that sends nothing leaves that time
+  alone. A successful command from `product.poll` clears it. The time spent setting the clock counts too.
+  From the last countdown subtract the smaller of this time (`_refused_for`) and the age of the reported countdown (`_same_for`).
+  A request that timed out can still have reached the tank. With 90 s or less left by this estimate, mark the
+  next request as the last one even if it fails. A reload or restart resets both ages. Sleep can pause their
+  monotonic clock. The end can then take many polls after waking or reloading.
+  A feeding restarted on the phone can be cut short even if the new duration is visible. The old countdown can still
+  trigger Normal three minutes into a new hour. The same risk applies to equal or shorter feedings.
+- **The last poll can be too late.** Waiting another poll exposes the end to failed reads, an offline tank or
+  refusal of all commands. The pumps stay stopped until Normal gets through. Even without a failure, a slow
+  cloud stretches the poll interval and can delay Normal past zero.
+- **The Normal that `_poll` sends stores nothing** but, at a first sight, `_feeding_seen`. The end is dropped only at a
+  poll that shows another mode, so that a Normal that got lost is sent again.
+- **The entity can show Normal while the end is still stored.** A Normal that is selected in Home Assistant does not
+  drop the end, and `_async_poll_cloud` leaves out `product.poll` at a poll during which a write of `async_write` ended,
+  and at one whose clock sync failed. A clock sync that works is no such write. A feeding that is started on the phone
+  before the end is dropped is taken for the own one. If the old end has passed, it can end at once, because the cloud
+  still has the old countdown, usually 0:00:00.
+- **The clock does not drop the end.** While the tank does not show the feeding, the end is dropped at the second report
+  of another mode (`_feeding_missed`), or at the first one after a poll that showed the feeding, also when its time is
+  over. So a start that shows up at the second report, after the clock was set past the end, is still ended from here.
+  With 60 s or less left that happens at the poll that shows it. The price: the end
+  of a feeding that no poll showed is kept for one more poll.
+- **A first report that already shows the feeding**, with the clock past the end, ends it at that poll if the countdown
+  from before the start was 60 s or less. Otherwise the tank is asked again.
 
 ---
 

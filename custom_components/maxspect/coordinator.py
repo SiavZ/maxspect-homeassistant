@@ -135,6 +135,8 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         self._program_refresh_lock = asyncio.Lock()
         self._control_lock = asyncio.Lock()
         self._writes = 0
+        self._refused_since: float | None = None  # from then on no request of a poll went out
+        self._reported_at: dict[str, tuple[Any, float]] = {}  # each value of the cloud, and when a poll first found it
         self._local_pending_mode: int | None = None
         self._program_generation = 0
         self._cloud_ready = False
@@ -675,6 +677,11 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         if not reported:
             raise UpdateFailed("The cloud has no values of this device yet")
         self._end_holds(reported)
+        now = time.monotonic()
+        self._reported_at = {
+            name: old if (old := self._reported_at.get(name)) and old[0] == value else (value, now)
+            for name, value in reported.items()
+        }
         # A late report of the old value must not come back when the hold ends.
         self.client.state.generic_attrs.update(
             {name: value for name, value in reported.items() if name not in self._held}
@@ -685,11 +692,21 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
             if self.online:
                 await self._async_sync_clock()
             # After a write that ended since the read, also one whose answer got lost, the next poll decides.
-            await self._async_request(
-                lambda attrs: self.product.poll({**attrs, "_reported": reported, "_online": self.online})
-                if self._writes == writes else None
-            )
+            now = time.monotonic()
+            refused_for = 0 if self._refused_since is None else now - self._refused_since
+            same_for = {name: now - when for name, (_, when) in self._reported_at.items()}
+            if await self._async_request(
+                lambda attrs: self.product.poll(
+                    {
+                        **attrs, "_reported": reported, "_online": self.online, "_refused_for": refused_for,
+                        "_same_for": same_for,
+                    }
+                ) if self._writes == writes else None
+            ):
+                self._refused_since = None
         except (GizwitsCloudError, HomeAssistantError) as err:
+            if self._refused_since is None:
+                self._refused_since = time.monotonic()
             _LOGGER.warning("Request to the device failed: %s", err)
 
     async def _async_cloud_attrs(self) -> tuple[dict[str, Any], float | None]:
@@ -699,16 +716,23 @@ class MaxspectCoordinator(DataUpdateCoordinator[MaxspectDeviceState]):
         attrs = {name: value for name, value in (data.get("attr") or {}).items() if name not in SECRET_NAMES}
         return attrs, data.get("age")
 
-    async def _async_request(self, build: Callable[[Attrs], dict[str, Any] | None]) -> None:
-        """Send what `build` makes of the newest known values. It is neither held nor shown."""
+    async def _async_request(self, build: Callable[[Attrs], Changes | None]) -> bool:
+        """Send what `build` makes of the newest known values. It is neither held nor shown. True: something went out.
+
+        Of a list, what comes before a call is kept also when that call fails.
+        """
+        sent = False
         async with self._control_lock:
             if self._shutdown_requested:
-                return
+                return False
             self._rebuild_attrs()
-            if changes := build(self.attrs):
-                if wire := encode(self.product, changes):
+            changes = build(self.attrs) or []
+            for call in changes if isinstance(changes, list) else [changes]:
+                if wire := encode(self.product, call):
                     await self._async_send(wire)
-                self._remember({name: value for name, value in changes.items() if name.startswith("_")})
+                    sent = True
+                self._remember({name: value for name, value in call.items() if name.startswith("_")})
+        return sent
 
     async def _async_sync_clock(self) -> None:
         if self.product.clock is None or not self.config_entry.options.get("clock_sync", True):

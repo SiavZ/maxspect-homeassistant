@@ -100,6 +100,7 @@ def _set_run_mode(attrs: Attrs, option: str) -> Changes:
             {
                 "_feeding_until": until, "_feeding_seen": False, "_feeding_missed": False,
                 "_countdown_before": _countdown(attrs), "_feeding_seconds": duration * 300,
+                "_feeding_last_ask": False,
             },
             {"Mode_Run": mode},
         ]
@@ -121,7 +122,40 @@ def _feeding_is_over(attrs: Attrs) -> bool:
     return 0 < until <= now - 45 or bool(back)
 
 
-def _poll(attrs: Attrs) -> dict[str, Any] | None:
+def _end_or_ask(attrs: Attrs) -> Changes:
+    """The tank shows a feeding that was started here. The app, not the tank, ends a feeding.
+
+    Until its time is over: ask for the countdown. After that the countdown decides, because much time can be left:
+    somebody started a longer feeding on the phone, or the clock of Home Assistant was set.
+    """
+    seen, over = attrs.get("_feeding_seen"), _feeding_is_over(attrs)
+    left = _seconds("Countdown_Feed", _FEEDING)(attrs)
+    # A phone restart can change the duration while the cloud still shows the previous countdown.
+    # Still the countdown from before: the tank left the last request unanswered, or nobody asked yet.
+    silent = left is None or _countdown(attrs) == attrs.get("_countdown_before")
+    if over and (left is not None and left <= 60 or silent and attrs.get("_feeding_last_ask")):
+        # First seen now: noted before anything is sent, so that the next report of another mode drops the end.
+        normal = {"Mode_Run": _NORMAL}
+        return normal if seen else [{"_feeding_seen": True}, normal]
+    # While no request goes out, the tank cannot tell a new countdown, but the last one runs on. Only from its last
+    # change on: a request that failed here can have reached the tank all the same.
+    stale = min(attrs.get("_refused_for", 0), attrs.get("_same_for", {}).get("Countdown_Feed", 0))
+    # Whether the feeding ends if this request stays unanswered: the one before it did too, or the time ran out while
+    # nobody looked, or too little of it is left to wait for one more poll.
+    last = bool(seen or over) if silent else left - stale <= 90
+    noted = {"_feeding_seen": True, "_feeding_last_ask": last}
+    if over:
+        noted["_feeding_until"] = 1  # over stays over: a clock that was set back catches up with the stored end again
+    if not silent and (over or last):
+        noted["_countdown_before"] = _countdown(attrs)
+    noted = {name: value for name, value in noted.items() if attrs.get(name) != value}
+    ask = {"Countdown_Feed": _ASK_TIME}
+    # Remember the last request before sending it so that even a refusal lets us try Normal next time.
+    # Other requests count only on success. A timeout alone tells us nothing about delivery.
+    return [noted, ask] if last and noted else ask | noted
+
+
+def _poll(attrs: Attrs) -> Changes | None:
     mode = attrs.get("Mode_Run")
     # Only the tank's own report counts: a mode sent from here may never have arrived.
     told = mode is not None and "Mode_Run" in attrs["_reported"] and "Mode_Run" not in attrs["_held"]
@@ -130,22 +164,13 @@ def _poll(attrs: Attrs) -> dict[str, Any] | None:
         over = told and mode != _FEEDING and attrs.get("_feeding_seen") and attrs.get("_feeding_until")
         return {"_feeding_until": 0} if over else None
     if told and attrs.get("_feeding_until"):
-        over, seen = _feeding_is_over(attrs), attrs.get("_feeding_seen")
-        if mode != _FEEDING:
-            # Not at the first report: a start whose answer got lost can still show up. After the second one it
-            # was refused, and a feeding seen later is somebody else's.
-            gone = over or seen or attrs.get("_feeding_missed")
-            return {"_feeding_until": 0} if gone else {"_feeding_missed": True}
-        if mode == _FEEDING and over:
-            # The app, not the tank, ends a feeding. Much time left: somebody started a new one on the phone,
-            # unless the tank did not answer and this is still the value from before.
-            left = _seconds("Countdown_Feed", _FEEDING)(attrs)
-            if left is None or left <= 90 or _countdown(attrs) == attrs.get("_countdown_before"):
-                return {"Mode_Run": _NORMAL}
-            # Over stays over: a clock that was set back catches up with the stored end again.
-            return {"Countdown_Feed": _ASK_TIME, "_countdown_before": _countdown(attrs), "_feeding_until": 1}
-        if mode == _FEEDING and not seen:
-            return {"Countdown_Feed": _ASK_TIME, "_feeding_seen": True}
+        if mode == _FEEDING:
+            return _end_or_ask(attrs)
+        # Not at the first report: a start whose answer got lost can still show up. After the second one it was
+        # refused, and a feeding seen later is somebody else's. The clock does not count here: it can have been set,
+        # and nobody else ends a feeding that shows up after that.
+        gone = attrs.get("_feeding_seen") or attrs.get("_feeding_missed")
+        return {"_feeding_until": 0} if gone else {"_feeding_missed": True}
     return {
         _FEEDING: {"Countdown_Feed": _ASK_TIME},
         _WATER_CHANGE: {"Countdown_Water_Exchange": _ASK_TIME},
