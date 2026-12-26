@@ -379,10 +379,10 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
   that, press *Resume pumps*. Do the same if Home Assistant was restarted during
   a feeding while it could not reach the pump: it may not end that feeding. If it
   shows the pump as off, turn the pump on instead.
-- **Aquarium system, stopping and starting again.** If the clock changes
-  during a feeding, you might stop it near the end and start another
-  within a minute in Home Assistant. If the cloud is about 35 seconds
-  or more behind, Home Assistant can lose track of the new end.
+- **Aquarium system, stopping and starting again.** If you stop a feeding
+  near its end and start another within a minute in Home Assistant,
+  and the cloud is about 35 seconds or more behind, Home Assistant can
+  lose track of the new end. A clock change during the feeding is not needed.
   **The pumps can stay stopped indefinitely.** Set the run mode to
   *Normal* to restart them.
   This happened in simulations with and without a clock change. The table

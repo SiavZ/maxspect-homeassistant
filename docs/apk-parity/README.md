@@ -458,4 +458,4 @@ python3 -m pytest tests/ -v
 
 - Add each later round and its rulings to [reviews.md](reviews.md), in the same commit as its fixes. Add new limits to section 5 here.
 - Next, measure how often a real pump reports its countdown. The owner chose the plain sensor and Aquarium changes without the length rule. The Gyre timer stays as released.
-- The work on `hiq/join-final-4` is local. Nothing has been pushed.
+- The work on `feat/apk-parity` is local. Nothing has been pushed.
