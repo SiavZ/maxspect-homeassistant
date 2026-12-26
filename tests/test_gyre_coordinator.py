@@ -13,6 +13,7 @@ from pytest_homeassistant_custom_component.common import async_fire_time_changed
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 
+from custom_components.maxspect import api
 from custom_components.maxspect.api import (
     _CONFIRM_WAITS, MaxspectClient, MaxspectConnectionError, MaxspectWriteStopped, changed_elsewhere,
 )
@@ -1454,6 +1455,45 @@ async def test_phone_feeding_without_lan_hides_even_a_right_cloud_countdown(free
     assert coordinator.data.mode == 2
     assert coordinator.data.generic_attrs["Countdown_Feed"] == countdown
     assert MaxspectFeedRemainingSensor(coordinator, "pump").native_value is None
+
+
+async def test_heartbeat_restores_countdown_before_the_display_updates(hass, freezer, coordinator, lan):
+    client = coordinator.client
+    sensor = MaxspectFeedRemainingSensor(coordinator, "gyre")
+    sensor.hass = hass
+    sensor.entity_id = "sensor.gyre_feed_remaining"
+
+    def snapshot():
+        return client.connected, client.lan_status_available, sensor.native_value, hass.states.get(sensor.entity_id).state
+
+    remove = coordinator.async_add_listener(sensor.async_write_ha_state)
+    try:
+        feeding = MODE_1[:-1] + b"\x02"
+        client._process_push(feeding)
+        freezer.tick(61)
+        coordinator.cloud.async_get_device_status.return_value = {
+            "age": 0, "attr": {"Mode": 2, "Countdown_Feed": "000a28"},
+        }
+        with patch.object(client, "async_request_status", side_effect=MaxspectConnectionError("silent")):
+            await coordinator.async_refresh()
+        assert snapshot() == (True, False, None, "unknown")
+
+        # Stop the listener after one heartbeat reply, leaving the connection open.
+        reply = {"cmd": api.CMD_HEARTBEAT_RESP, "payload": b""}
+        with (
+            patch.object(client, "_reader", Mock()),
+            patch.object(client, "_polling", False),
+            patch.object(api, "_read_frame", side_effect=[reply, asyncio.CancelledError]),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await client._listen_loop()
+        assert snapshot() == (True, True, 640, "unknown")
+        freezer.tick(2)
+        assert snapshot() == (True, True, 640, "unknown")
+        client._process_push(feeding)
+        assert snapshot() == (True, True, 640, "640")
+    finally:
+        remove()
 
 
 async def test_refresh_with_lan_can_show_an_old_countdown_until_the_pump_reports_one(coordinator, lan):

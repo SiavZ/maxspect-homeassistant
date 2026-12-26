@@ -659,6 +659,18 @@ async def test_hour_on_phone_ends_57_minutes_early_after_two_refusals(tank) -> N
     assert await tank.poll() == ["end"]  # 960, three minutes into the hour
 
 
+async def test_phone_restart_at_second_refusal_ends_59_minutes_30_seconds_early(tank) -> None:
+    assert await tank.poll(750, Mode_Run=3, left=150) == ["ask"]
+    for _ in range(4):  # 780 to 870. The cloud keeps showing two minutes.
+        assert await tank.poll(left=120) == ["ask"]
+    _refuse_countdown(tank)
+    assert await tank.poll() == ["ask"]  # 900
+    hour = find("feeding_duration").write(NORMAL, "60 min")["Manual_Feed"]
+    assert await tank.poll(Manual_Feed=hour.hex()) == ["ask"]  # 930, phone restart
+    tank.cloud.async_set_attrs.side_effect = None
+    assert await tank.poll() == ["end"]  # 960, still no new countdown
+
+
 async def test_same_duration_during_a_refusal_cannot_be_told_apart(tank) -> None:
     assert await tank.poll(600, left=300, Mode_Run=3) == ["ask"]
     _refuse_countdown(tank)
@@ -744,7 +756,7 @@ async def test_last_poll_outage_until_normal_is_accepted_and_confirmed(tank, fau
         tank.cloud.async_get_device_status.side_effect = GizwitsCloudError("busy")
     if fault == "offline":
         tank.cloud.async_is_online.return_value = False
-    for _ in range(4):
+    for _ in range(6):
         assert await tank.poll(left=35) == (["end"] if fault == "normal" else [])
         assert tank.end_is_stored and not accepted
     fault = None

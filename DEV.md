@@ -328,8 +328,8 @@ Things to know before changing `_poll`.
   over. So a start that shows up at the second report, after the clock was set past the end, is still ended from here.
   With 60 s or less left that happens at the poll that shows it. The price: the end
   of a feeding that no poll showed is kept for one more poll.
-- **A first report that already shows the feeding**, with the clock past the end, ends it at that poll if the countdown
-  from before the start was 60 s or less. Otherwise the tank is asked again.
+- **A first report that already shows the feeding**, once the 45 s allowance has passed, ends it at that poll
+  if the current readable countdown is 60 s or less. Otherwise the tank is asked again.
 
 ---
 
@@ -431,7 +431,8 @@ feeding. For a feeding started here (`_feeding_until` is set):
 
 During feeding, `countdown_is_of_this_feeding` also requires `lan_status_available` on each sensor read.
 The connection must be open, with a reported mode and traffic in the last 60 seconds. Without that status even
-a correct cloud countdown reads as unknown. Losing the connection need not immediately update the displayed state.
+a correct cloud countdown reads as unknown. The display can lag a loss of status.
+A heartbeat reply can restore LAN status while the display stays unknown until the next update.
 
 Without a stored end (for example after a phone start or a dropped timer), a refresh or a new connection can
 show the old cloud countdown once LAN status is available. The pump's last report can also stand still.

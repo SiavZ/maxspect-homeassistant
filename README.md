@@ -382,6 +382,10 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
 - **Feeding time remaining on the Gyre.** During feeding the sensor reads
   *unknown* when Home Assistant has no recent LAN status, even if the cloud
   has the right time. A value already on screen can stay until the next update.
+  After LAN status returns, the sensor can still show *unknown* until the
+  pump's next report or the next refresh, even if the cloud has the right time.
+  In a test with no further pump reports, the next refresh showed the time
+  30 seconds after the pump answered a heartbeat.
   While Home Assistant times a feeding it also waits for a countdown from the
   pump after the start command.
   With the LAN up, the display can freeze on an earlier feeding's time.
@@ -407,11 +411,12 @@ data: {mode_a: Pulsing, flow_a: 60, time_a: 1, mode_b: Synchronized, flow_b: 60}
     is 45 seconds or more past the planned end. When the countdown decides, the
     feeding usually ends up to a minute early.
     If you start another feeding on the phone while Home Assistant still
-    remembers the old one, the pumps can start much sooner. For example,
-    if the tank declines two countdown requests in a row, Home Assistant
-    can end a one-hour phone feeding **57 minutes early**. This can happen
-    even if the new duration shows up. A feeding of the same or a shorter
-    length can also end early.
+    remembers the old one, you can lose almost the whole feeding. In two
+    simulations the tank declined two countdown requests in a row. Home
+    Assistant ended a one-hour phone feeding **57 minutes early** in one
+    case and **59 minutes 30 seconds early** in the other. The new duration
+    showed up in both cases. A feeding of the same or a shorter length can
+    also end early.
     Sleep, a reload or a restart during a refusal can delay the end.
     Check the pumps after the computer wakes.
     If Home Assistant cannot reach the cloud or the cloud answers slowly,
